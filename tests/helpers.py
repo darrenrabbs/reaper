@@ -1,0 +1,75 @@
+"""Shared fixtures: a fake Mac and a temporary ~/.mac-reaper."""
+
+import os
+import shutil
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from mac_reaper.runner import FakeRunner, Result
+from mac_reaper.settings import Settings
+from mac_reaper.state import State
+
+# 2026-12-02 16:15:00 local time, so dates in the fixtures are stable.
+NOW = time.mktime((2026, 12, 2, 16, 15, 0, 0, 0, -1))
+
+DF = ("Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+      "/dev/disk3s5 239362496 213500000 12976440 95% /System/Volumes/Data\n")
+PS = (
+    "  836 197000 /Applications/Visual Studio Code.app/Contents/MacOS/Electron\n"
+    "  937 356000 /Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Renderer).app/Contents/MacOS/Code Helper (Renderer)\n"
+    "  840 212000 /Applications/Claude.app/Contents/MacOS/Claude\n"
+    "  578 374000 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer\n"
+    "  901  50000 /System/Applications/Calculator.app/Contents/MacOS/Calculator\n"
+    "  950  40000 /Applications/SwiftBar.app/Contents/MacOS/SwiftBar\n"
+    "  970  30000 /System/Library/CoreServices/Finder.app/Contents/MacOS/Finder\n"
+)
+TOP = ("Processes: 7 total\nPhysMem: 7513M used\n\nPID    MEM\n"
+       "836    198M\n937    1200M+\n840    1022M-\n578    430M\n901    41M\n950    38M\n970    500K\n")
+
+
+def fake_mac(swap="5530.25M", pressure="2", **extra):
+    table = {
+        "df": Result(0, DF),
+        "sysctl -n vm.swapusage": Result(0, "total = 7168.00M  used = %s  free = 834.75M  (encrypted)\n" % swap),
+        "sysctl -n kern.memorystatus_vm_pressure_level": Result(0, pressure + "\n"),
+        "ps": Result(0, PS),
+        "top": Result(0, TOP),
+        "pgrep": Result(1),
+        "launchctl": Result(1),
+        "defaults": Result(1),
+    }
+    table.update(extra)
+    return FakeRunner(table)
+
+
+class ReaperDirTest(unittest.TestCase):
+    """A test with an empty temporary ~/.mac-reaper in self.dir."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="reaper-test-"))
+        self._saved = {k: os.environ.get(k) for k in ("REAPER_DIR",)}
+        os.environ["REAPER_DIR"] = str(self.dir)
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+        for key, value in self._saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+    def write(self, name, text):
+        path = self.dir / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def settings(self, **values):
+        s = Settings.load(self.dir, environ={})
+        s._values.update(values)
+        return s
+
+    def state(self, now=NOW):
+        return State(self.dir, clock=lambda: now)

@@ -1,2 +1,9 @@
 .DS_Store
 .lh/
+__pycache__/
+*.pyc
+*.pyz
+*.egg-info/
+build/
+dist/
+.venv/

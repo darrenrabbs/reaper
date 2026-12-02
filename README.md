@@ -116,3 +116,21 @@ Everything lives in `~/.mac-reaper/`:
   "menu action" line, so a click that fails still leaves a trace.
 - The Trash is only reachable if `/bin/bash` has Full Disk Access; otherwise it is skipped.
 - The schedule is the launchd agent `local.mac-reaper` in `~/Library/LaunchAgents/`.
+
+## Python version (in progress)
+
+The script is being ported to Python on the `python` branch, so it is easier to test and
+extend. The port uses only the standard library and needs Python 3.12 or later, which
+Homebrew provides (`brew install python`). The `/usr/bin/python3` that comes with Xcode is
+3.9 and too old. The port reads and writes the same `~/.mac-reaper` files, so both
+versions can run side by side while it is finished.
+
+So far it covers the read-only parts:
+
+```
+/opt/homebrew/bin/python3 reaper.py --status
+/opt/homebrew/bin/python3 reaper.py --menu
+/opt/homebrew/bin/python3 -m unittest discover -s tests
+```
+
+Everything else still runs in `mac-reaper.sh`.
