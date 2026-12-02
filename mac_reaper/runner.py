@@ -51,6 +51,10 @@ class Runner:
     def which(self, name: str) -> str | None:
         return shutil.which(name)
 
+    def is_program(self, path: str) -> bool:
+        """True if path is a file that can be run."""
+        return os.path.isfile(path) and os.access(path, os.X_OK)
+
 
 class FakeRunner(Runner):
     """A Runner for tests: answers from a table, and records every call.
@@ -75,3 +79,6 @@ class FakeRunner(Runner):
 
     def which(self, name: str) -> str | None:
         return "/opt/homebrew/bin/" + name if name in self.programs else None
+
+    def is_program(self, path: str) -> bool:
+        return path in self.programs

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mac Reaper: a disk and memory watchdog for macOS</title>
-<meta name="description" content="A menu bar watchdog for macOS. It clears regenerable caches when the disk runs low, asks before touching anything an open app is using, and warns when swap is climbing.">
+<meta name="description" content="A menu bar watchdog for macOS. It clears regenerable caches when the disk runs low, shows where the rest of the space goes, and tells you what inside each app is using memory.">
 <meta property="og:title" content="Mac Reaper">
 <meta property="og:description" content="A disk and memory watchdog for macOS that lives in the menu bar.">
 <meta property="og:type" content="website">
@@ -38,7 +38,7 @@
   .tags li { font-size: 13px; color: var(--mut); border: 1px solid var(--line); border-radius: 999px; padding: 3px 11px; }
   figure { margin: 40px 0 0; }
   figure img { display: block; max-width: 100%; height: auto; border-radius: 12px; box-shadow: var(--shadow); }
-  figure.menu img.shot { width: 590px; }
+  figure.menu img.shot { width: 420px; }
   figcaption { font-size: 14px; color: var(--mut); margin-top: 14px; }
   .pill { height: 27px; width: auto; vertical-align: -8px; border-radius: 7px; margin: 0 2px; box-shadow: none; display: inline-block; }
   pre {
@@ -61,12 +61,26 @@
   ul.plain li { margin: 4px 0; }
   ol.steps { padding-left: 22px; margin: 0 0 16px; }
   ol.steps li { margin: 8px 0; padding-left: 4px; }
+  .mm { background: #2b2b2e; color: #f2f2f0; border-radius: 12px; padding: 6px; box-shadow: var(--shadow);
+        font-size: 14px; line-height: 1.3; max-width: 560px; margin: 22px 0 0; border: 1px solid #3a3a3d; }
+  .mm div { padding: 5px 10px; border-radius: 6px; display: flex; gap: 8px; align-items: center; }
+  .mm .h { color: #8e8e93; font-size: 12.5px; padding-top: 8px; }
+  .mm .s { height: 1px; background: #3d3d40; padding: 0; margin: 5px 10px; }
+  .mm .a { margin-left: auto; padding-left: 12px; color: #8e8e93; white-space: nowrap; }
+  .mm i { font-style: normal; width: 16px; text-align: center; flex: none; }
+  .mm .ok i { color: #30d158; } .mm .ck i { color: #ff9f0a; } .mm .yc i { color: #8e8e93; }
+  .mm small { color: #8e8e93; font-size: 12.5px; }
+  .sample { font-size: 13px; color: var(--mut); margin: 8px 0 18px; }
+  h3.sec { font-size: 17px; margin-top: 30px; }
+  .finds { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 18px; margin: 18px 0; font-size: 15.5px; }
+  .finds div b { display: block; font-size: 14px; }
+  .finds div span { color: var(--mut); font-size: 14px; }
   .note { border-left: 3px solid var(--line); padding: 2px 0 2px 16px; color: var(--mut); font-size: 15.5px; margin-top: 20px; }
   footer { max-width: 720px; margin: 0 auto; padding: 28px 20px 64px; color: var(--mut); font-size: 14px; border-top: 1px solid var(--line); }
   @media (max-width: 600px) {
     main { padding-top: 44px; }
     h1 { font-size: 34px; } .lead { font-size: 19px; } h2 { margin-top: 56px; }
-    .two, .stats { grid-template-columns: 1fr; }
+    .two, .stats, .finds { grid-template-columns: 1fr; }
   }
 </style>
 </head>
@@ -82,15 +96,92 @@
   </svg>
 
   <h1>Mac Reaper</h1>
-  <p class="lead">A disk and memory watchdog for macOS that lives in the menu bar. It clears regenerable caches when the disk runs low, asks before touching anything an open app is using, and warns when swap is climbing.</p>
+  <p class="lead">A disk and memory watchdog for macOS that lives in the menu bar. It clears regenerable caches when the disk runs low, shows where the rest of the space goes, and tells you what inside each app is using memory.</p>
   <ul class="tags">
-    <li>One bash script</li><li>launchd</li><li>SwiftBar</li><li>No dependencies</li>
+    <li>Built for developers' Macs</li><li>SwiftBar</li><li>launchd</li><li>No dependencies</li><li>3.0 preview in Python</li>
   </ul>
 
   <figure class="menu">
-    <img class="shot" src="img/menu.png" width="1180" height="892" alt="The Mac Reaper menu: disk 86% full with 30 GB free, memory and swap, how much was cleared, items that need an OK, items that are safe to clear, and links to the report, settings and log.">
-    <figcaption>The menu behind <img class="pill" src="img/pill.png" width="148" height="54" alt="the scythe icon showing 86%"> in the menu bar. Every item shows its size and, where it would ask first, the reason.</figcaption>
+    <img class="shot" src="img/menu.png" width="650" height="442" alt="The Mac Reaper 3.0 menu: Disk 91% full with 19.5 GB free, Memory 60% used, tight, with 4.9 GB of swap, cleared today 8.6 GB and 19.4 GB in 7 days, Snooze warnings and More, each opening a submenu.">
+    <figcaption>The 3.0 menu behind <img class="pill" src="img/pill.png" width="136" height="28" alt="the scythe icon, a drive icon showing 91% and a memory chip icon showing 60%"> in the menu bar: disk and memory each with their own icon, each opening a submenu.</figcaption>
   </figure>
+
+
+  <h2>New in 3.0 <span style="font-weight:400;color:var(--mut);font-size:16px">preview</span></h2>
+  <p>Version 3 is a rewrite in Python for Macs used for development, where most of the space goes to build output, dependencies, simulators, editor extensions and downloaded models, and most of the memory to editors, browsers and virtual machines. The menu bar shows disk and memory side by side, and each opens a submenu that says what to do about it.</p>
+
+  <h3 class="sec">Find more space</h3>
+  <p>A scan for big things the routine clean-up leaves alone, grouped by how safe they are to delete. Every deletion asks first, and each folder is checked again just before it goes.</p>
+  <div class="mm" role="img" aria-label="The Find more space submenu with sample data, grouped into safe to delete, check first and your call">
+    <div class="h">Safe to delete · comes back by itself · 4.0 GB</div>
+    <div class="ok"><i>✔︎</i>weather-app · build output · 1.9 GB · up 614 MB<span class="a">delete…</span></div>
+    <div class="ok"><i>✔︎</i>Gradle caches · 1.2 GB<span class="a">delete…</span></div>
+    <div class="ok"><i>✔︎</i>uv package cache · 921 MB<span class="a">remove…</span></div>
+    <div class="s"></div>
+    <div class="h">Check first · needs a reinstall or loses data · 15.9 GB</div>
+    <div class="ck"><i>▲</i>iOS 26.0 simulator runtime · last used 64 days ago · 8.1 GB<span class="a">remove…</span></div>
+    <div class="ck"><i>▲</i>iOS simulators · 5.8 GB<span class="a">remove…</span></div>
+    <div class="ck"><i>▲</i>VS Code · 23 extensions not used since 12 Nov · 1.4 GB<span class="a">remove…</span></div>
+    <div class="ck"><i>▲</i>blog · node_modules · 614 MB<span class="a">delete…</span></div>
+    <div class="s"></div>
+    <div class="h">Your call · opens in Finder · 12.4 GB</div>
+    <div class="yc"><i>▢</i>ubuntu-24.04.iso · in Downloads · 4.4 GB</div>
+    <div class="yc"><i>▢</i>GarageBand · last opened 210 days ago · 2.6 GB</div>
+    <div class="yc"><i>▢</i>Ollama models · 2.3 GB</div>
+  </div>
+  <p class="sample">Sample data.</p>
+  <div class="two">
+    <div class="group">
+      <h3>Safe to delete</h3>
+      <p class="sub">Comes back by itself</p>
+      <ul class="plain">
+        <li>Build output in your projects, skipping anything git tracks and any release archive</li>
+        <li>Caches of uv, Gradle, Maven, Cargo, Go, pnpm, Bun and pre-commit</li>
+        <li>Xcode DerivedData and preview simulators</li>
+        <li>Old versions of VS Code and Cursor extensions, JetBrains and Android Studio settings, and iOS device support</li>
+      </ul>
+    </div>
+    <div class="group ask">
+      <h3>Check first</h3>
+      <p class="sub">A reinstall, a download or lost data</p>
+      <ul class="plain">
+        <li><code>node_modules</code> and <code>.venv</code> in projects idle for two weeks</li>
+        <li>iOS simulators, and simulator runtimes not used for a month</li>
+        <li>Editor extensions that haven't run since the oldest log the editor keeps</li>
+        <li>colima, Ollama models, and folders set aside in <code>_to_delete</code></li>
+      </ul>
+    </div>
+  </div>
+  <p style="margin-top:16px">Large files nobody has opened in a month, apps not opened for 90 days, model downloads and the like are shown in Finder with a line of advice, because only you know whether they matter.</p>
+
+  <h3 class="sec">Where the space goes</h3>
+  <p>How much macOS, your files, swap and Time Machine snapshots take, straight from APFS, then your biggest folders three levels deep and what grew since about a week ago. When free space drops by a gigabyte or more in an hour, the Disk line says so and says whether swap is the cause. Swap files live on the disk, so a memory problem often shows up as a disk problem first.</p>
+
+  <h3 class="sec">What inside an app uses memory</h3>
+  <p>Helpers and the background processes an app starts are added to the app, and each part is named, so a language server shows up under the editor that runs it.</p>
+  <div class="mm" role="img" aria-label="The Memory submenu with sample data">
+    <div class="h">Quit an app to free memory</div>
+    <div><i>⊗</i>Visual Studio Code · 4.2 GB<span class="a">›</span></div>
+    <div style="padding-left:34px"><small>extensions 1.6 GB · Pylance (extension) 980 MB · windows and tabs 870 MB</small></div>
+    <div><i>▯</i>iOS Simulator · 2.8 GB<span class="a">shut down…</span></div>
+    <div><i>⊗</i>Slack · 720 MB<span class="a">quit…</span></div>
+    <div class="s"></div>
+    <div class="h">Left running from a terminal</div>
+    <div><i>◼︎</i>node · blog · 410 MB · running 2 days<span class="a">stop…</span></div>
+  </div>
+  <p class="sample">Sample data.</p>
+  <p>Everything running in the iOS Simulator counts as one entry you can shut down. A virtual machine is named after colima, Docker Desktop or the app that started it. Programs started from a terminal hours ago, such as a dev server, show the project they run in. When swap has stayed high for hours on a Mac that hasn't restarted in a day, the menu recommends a restart.</p>
+
+  <h3 class="sec">How it finds things</h3>
+  <p>Wherever it can, it asks macOS and the tools instead of walking the disk:</p>
+  <div class="finds">
+    <div><b>APFS</b><span>Space used by macOS, your files and swap</span></div>
+    <div><b>Spotlight</b><span>File sizes, and when files and apps were last opened</span></div>
+    <div><b>xcrun simctl</b><span>Simulator runtimes, their size and last use</span></div>
+    <div><b>Editor logs</b><span>Which VS Code and Cursor extensions actually ran</span></div>
+    <div><b>ps and top</b><span>The process tree and each process's memory footprint</span></div>
+    <div><b>lsof</b><span>The project a terminal program was started in</span></div>
+  </div>
 
   <h2>Why it exists</h2>
   <p>It was written for an 8 GB MacBook Air that kept running out of disk. Clearing caches by hand got back a few GB each time, and within days the disk was full again. Then the Mac froze and restarted itself.</p>
@@ -162,6 +253,7 @@ Compressor Info: … with <mark>18 swapfiles and LOW swap space</mark></pre>
   <p>The first time, macOS asks whether SwiftBar may control that app. Allow it, or Quit can't work.</p>
 
   <h2>Under the hood</h2>
+  <p>Version 3 is Python 3.12 or later with only the standard library, built into a single <code>mac-reaper.pyz</code> file. It reads and writes the same files in <code>~/.mac-reaper</code> and hands the commands it hasn't taken over yet, such as the background check and the report, to the version 2 script, which works like this:</p>
   <ul class="plain">
     <li>One bash script of about 1,100 lines, written for the bash 3.2 that macOS ships.</li>
     <li>A launchd agent runs the check. The menu is a three-line SwiftBar plugin that asks the same script to print it.</li>
@@ -177,9 +269,13 @@ Compressor Info: … with <mark>18 swapfiles and LOW swap space</mark></pre>
 git clone https://github.com/darrenrabbs/reaper.git
 bash reaper/mac-reaper.sh --install</pre>
   <p>SwiftBar is only needed for the menu bar icon. Open it once and choose a plugin folder before running the last line. To remove everything, run the script with <code>--uninstall</code>.</p>
+  <p>To try the 3.0 preview on top of that:</p>
+<pre>brew install python
+curl -L -o ~/.mac-reaper/mac-reaper.pyz https://github.com/darrenrabbs/reaper/releases/download/v3.0.0b1/mac-reaper.pyz</pre>
+  <p>Then copy <code>mac-reaper.1m.sh</code> from the <a href="https://github.com/darrenrabbs/reaper/releases/tag/v3.0.0b1">same release</a> into your SwiftBar plugin folder, replacing the one there. It uses the preview when Homebrew's Python and the <code>.pyz</code> are present and version 2 otherwise, so deleting the <code>.pyz</code> goes back.</p>
 
   <h2>Status</h2>
-  <p>This is an early version that has run on one Mac so far. It deletes files, so check what it would clear first: <code>--dry-run</code> shows a full clean-up without deleting anything.</p>
+  <p>Version 2 is the stable release. Version 3 is a preview that has run on one Mac so far. Both delete files, so check first: <code>--dry-run</code> shows a full clean-up without deleting anything, and everything in Find more space asks before it acts.</p>
   <p>The source and <a href="https://github.com/darrenrabbs/reaper/releases">releases</a> are on <a href="https://github.com/darrenrabbs/reaper">GitHub</a>. It was built by Darren Rabbitt with Claude as the coding agent.</p>
 
 </main>

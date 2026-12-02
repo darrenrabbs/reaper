@@ -1,0 +1,548 @@
+"""Find more space: big things the routine clean-up never touches.
+
+Each suggestion says what it costs you and offers one action: delete (folders that can be
+rebuilt or reinstalled), run a tool's own command (simulators, colima, Ollama models), or
+show in Finder (anything that might be yours to keep). Nothing is deleted without a
+confirmation, and every folder is checked again just before it is deleted.
+"""
+
+import json
+import os
+import shutil
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from . import dialogs, diskmap, editors, places, spotlight
+from .fmt import clean, human
+from .runner import Runner
+from .settings import Settings
+from .state import State
+
+DAY = 86400
+SF_DATALESS = 0x40000000   # macOS: the file is in iCloud and not downloaded
+
+# Folders that come back on their own the next time you build or test.
+REBUILT = {
+    ".build": "Swift build output",
+    "DerivedData": "Xcode build data",
+    "cdk.out": "CDK output",
+    ".next": "Next.js build output",
+    ".gradle": "Gradle cache",
+    ".pytest_cache": "pytest cache",
+    ".mypy_cache": "mypy cache",
+    ".ruff_cache": "ruff cache",
+    ".tox": "tox environments",
+}
+# Names that are often build output, but only trusted inside a git repo where none of the
+# folder's files are tracked.
+AMBIGUOUS = {"build": "build output", "target": "build output"}
+# Folders that need a reinstall to come back.
+DEPENDENCIES = {"node_modules": "npm install", ".venv": "pip install", "venv": "pip install"}
+SET_ASIDE = "_to_delete"
+MAX_DEPTH = 5
+
+
+@dataclass
+class Suggestion:
+    id: str
+    kind: str            # "delete", "command" or "reveal"
+    kb: int
+    label: str           # menu text
+    detail: str          # what it costs; shown in the dialog
+    category: str        # "projects", "tools" or "files"
+    paths: list[str] = field(default_factory=list)
+    command: list[str] = field(default_factory=list)
+    grown_kb: int = 0    # growth since the previous scan
+    commands: list[list[str]] = field(default_factory=list)   # several commands to run in order
+
+
+def safety(x: Suggestion) -> str:
+    """safe: comes back by itself, nothing of yours is lost. check: needs a reinstall or a download,
+    or loses data such as simulator apps or containers. look: shown in Finder for you to decide."""
+    if x.kind == "reveal":
+        return "look"
+    if x.id.startswith(("build:", "place:")):
+        return "safe"
+    # editor extensions, simulator runtimes, dependencies, simulators, colima, models: check first
+    return "check"
+
+
+# ---------------------------------------------------------------------- helpers
+
+def expand_dirs(spec: str, home: Path) -> list[Path]:
+    found = []
+    for part in spec.split(":"):
+        part = part.strip()
+        if part:
+            found.append(Path(str(home) + part[1:]) if part.startswith("~") else Path(part))
+    return found
+
+
+def sizes_kb(runner: Runner, paths: list[Path]) -> dict[str, int]:
+    """Disk use of each path in KB, measured with du like the rest of the reaper."""
+    found: dict[str, int] = {}
+    for i in range(0, len(paths), 50):
+        batch = [str(p) for p in paths[i:i + 50]]
+        res = runner.run(["du", "-sk"] + batch, timeout=180)
+        for line in res.out.splitlines():
+            kb, _, path = line.partition("\t")
+            if kb.strip().isdigit():
+                found[path] = int(kb)
+    return found
+
+
+def newest_mtime(path: Path) -> float:
+    """Newest change time of a folder and the things directly inside it."""
+    newest = 0.0
+    try:
+        newest = path.stat(follow_symlinks=False).st_mtime
+        with os.scandir(path) as entries:
+            for entry in entries:
+                try:
+                    newest = max(newest, entry.stat(follow_symlinks=False).st_mtime)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return newest
+
+
+def days_ago(when: float, now: float) -> int:
+    return max(0, int((now - when) // DAY))
+
+
+def ago(days: int) -> str:
+    return "today" if days == 0 else "1 day ago" if days == 1 else "%d days ago" % days
+
+
+def repo_of(path: Path, root: Path) -> Path | None:
+    """The nearest folder above `path`, up to `root`, that is a git repository."""
+    for parent in path.parents:
+        if (parent / ".git").exists():
+            return parent
+        if parent == root:
+            break
+    return None
+
+
+def project_of(path: Path, root: Path) -> Path:
+    repo = repo_of(path, root)
+    if repo:
+        return repo
+    rel = path.relative_to(root)
+    return root / rel.parts[0] if len(rel.parts) > 1 else root
+
+
+def project_idle_days(project: Path, now: float) -> int:
+    """Days since anything happened in a project: a commit, a checkout or a changed file at its top."""
+    newest = newest_mtime(project)
+    for name in (".git/index", ".git/logs/HEAD"):
+        try:
+            newest = max(newest, (project / name).stat().st_mtime)
+        except OSError:
+            pass
+    return days_ago(newest, now)
+
+
+def has_tracked_files(runner: Runner, repo: Path, folder: Path) -> bool:
+    """True if git tracks anything in the folder, or if git can't tell: then it is kept."""
+    res = runner.run(["git", "-C", str(repo), "ls-files", "--", str(folder.relative_to(repo))], timeout=30)
+    return (not res.ok) or bool(res.out.strip())
+
+
+def holds_archive(folder: Path) -> bool:
+    """True for anything that looks like a release archive: never suggested."""
+    if folder.name.startswith("build-archive"):
+        return True
+    try:
+        return any(child.name.endswith(".xcarchive") for child in folder.iterdir())
+    except OSError:
+        return False
+
+
+def classify(name: str) -> str | None:
+    if name in DEPENDENCIES:
+        return "deps"
+    if name in REBUILT or name in AMBIGUOUS or (name.startswith("build-") and not name.startswith("build-archive")):
+        return "build"
+    if name == SET_ASIDE:
+        return "aside"
+    return None
+
+
+def describe(name: str) -> str:
+    if name in REBUILT:
+        return REBUILT[name]
+    return AMBIGUOUS.get(name, "build output")
+
+
+def walk(root: Path):
+    """(folder, kind) for every candidate under root, not descending into candidates."""
+    for dirpath, dirnames, _ in os.walk(root):
+        here = Path(dirpath)
+        depth = len(here.relative_to(root).parts)
+        keep = []
+        for name in dirnames:
+            full = here / name
+            if name == ".git" or full.is_symlink() or '"' in name or "|" in name:
+                continue
+            kind = classify(name)
+            if kind:
+                yield full, kind
+            elif depth + 1 < MAX_DEPTH:
+                keep.append(name)
+        dirnames[:] = keep
+
+
+def still_deletable(runner: Runner, folder: Path, home: Path, roots: list[Path]) -> str | None:
+    """Why a folder must not be deleted now, or None if it is still safe to delete."""
+    if os.path.islink(folder) or not os.path.isdir(folder):
+        return "it is no longer a folder"
+    if os.path.realpath(folder) != str(folder):
+        return "its path goes through a link"
+    if not str(folder).startswith(str(home) + "/"):
+        return "it is outside your home folder"
+    root = next((r for r in roots if str(folder).startswith(str(r) + "/")), None)
+    if root is None:
+        return "it is outside the project folders"
+    kind = classify(folder.name) or ("aside" if SET_ASIDE in folder.relative_to(root).parts else None)
+    if kind is None:
+        return "its name no longer matches"
+    if kind == "build" and holds_archive(folder):
+        return "it holds a release archive"
+    repo = repo_of(folder, root)
+    if folder.name in AMBIGUOUS and repo is None:
+        return "it isn't in a git repository"
+    if repo and has_tracked_files(runner, repo, folder):
+        return "git tracks files in it"
+    return None
+
+
+# ---------------------------------------------------------------------- the scan
+
+def project_suggestions(s: Settings, runner: Runner, roots: list[Path], now: float) -> list[Suggestion]:
+    builds: dict[Path, list[tuple[Path, int]]] = {}
+    deps: list[tuple[Path, Path, int]] = []
+    aside: list[tuple[Path, Path]] = []
+    for root in roots:
+        if not os.path.isdir(root):
+            continue
+        for folder, kind in walk(root):
+            repo = repo_of(folder, root)
+            if kind == "aside":
+                if not (repo and has_tracked_files(runner, repo, folder)):
+                    aside.append((folder, root))
+                continue
+            if folder.name in AMBIGUOUS and repo is None:
+                continue
+            if kind == "build" and holds_archive(folder):
+                continue
+            if repo and has_tracked_files(runner, repo, folder):
+                continue
+            project = project_of(folder, root)
+            if kind == "build":
+                age = days_ago(newest_mtime(folder), now)
+                if age >= s.BUILD_IDLE_DAYS:
+                    builds.setdefault(project, []).append((folder, age))
+            else:
+                idle = project_idle_days(project, now)
+                if idle >= s.DEPS_IDLE_DAYS:
+                    deps.append((folder, project, idle))
+
+    every = [f for items in builds.values() for f, _ in items] + [f for f, _, _ in deps] + [f for f, _ in aside]
+    size = sizes_kb(runner, every)
+    out: list[Suggestion] = []
+    for project, items in builds.items():
+        kb = sum(size.get(str(f), 0) for f, _ in items)
+        items.sort(key=lambda item: -size.get(str(item[0]), 0))
+        lines = ["%s · %s · built %s" % (f.relative_to(project), human(size.get(str(f), 0)), ago(age)) for f, age in items]
+        out.append(Suggestion(
+            id="build:%s" % project, kind="delete", kb=kb, category="projects",
+            label="%s · build output" % clean(project.name),
+            detail="%d %s of build output, rebuilt the next time you build:\n%s"
+                   % (len(items), "folder" if len(items) == 1 else "folders", _listing(lines)),
+            paths=[str(f) for f, _ in items],
+        ))
+    for folder, project, idle in deps:
+        how = DEPENDENCIES[folder.name]
+        out.append(Suggestion(
+            id="deps:%s" % folder, kind="delete", kb=size.get(str(folder), 0), category="projects",
+            label="%s · %s" % (clean(project.name), clean(str(folder.relative_to(project)))),
+            detail="Nothing has changed in %s for %d days. Deleting %s means running %s before you work on it again."
+                   % (clean(project.name), idle, folder.name, how),
+            paths=[str(folder)],
+        ))
+    for folder, root in aside:
+        out.append(Suggestion(
+            id="aside:%s" % folder, kind="delete", kb=size.get(str(folder), 0), category="projects",
+            label="%s · set aside to delete" % clean(str(folder.relative_to(root))),
+            detail="A folder you, or a tool you ran, moved here to delete later:\n%s" % folder,
+            paths=[str(folder)],
+        ))
+    return out
+
+
+def tool_suggestions(runner: Runner, home: Path) -> list[Suggestion]:
+    out: list[Suggestion] = []
+    sims = home / "Library/Developer/CoreSimulator/Devices"
+    colima = home / ".colima"
+    archives = home / "Library/Developer/Xcode/Archives"
+    claude = home / "Library/Application Support/Claude"
+    models = home / ".ollama/models"
+    size = sizes_kb(runner, [p for p in (sims, colima, archives, claude, models) if os.path.isdir(p)])
+
+    if str(sims) in size:
+        if runner.which("xcrun"):
+            out.append(Suggestion(
+                id="simulators", kind="command", kb=size[str(sims)], category="tools",
+                label="iOS simulators", command=["xcrun", "simctl", "delete", "all"],
+                detail="Deletes every iOS simulator. Xcode makes new ones the next time you run an app, "
+                       "but apps and data installed in the simulators are lost."))
+        else:
+            out.append(_reveal("simulators", sims, size[str(sims)], "iOS simulators", "tools",
+                               "Xcode isn't set up here, so delete simulators in Xcode, Devices and Simulators."))
+    if str(colima) in size and runner.which("colima"):
+        out.append(Suggestion(
+            id="colima", kind="command", kb=size[str(colima)], category="tools",
+            label="colima virtual machine", command=["colima", "delete", "-f"],
+            detail="Deletes colima's virtual machine with every container and image in it. "
+                   "colima start makes a fresh one, and images are downloaded again as you use them."))
+    listed = ollama_models(runner) if runner.which("ollama") else []
+    for name, kb in listed:
+        out.append(Suggestion(
+            id="ollama:%s" % name, kind="command", kb=kb, category="tools",
+            label="Ollama model %s" % clean(name), command=["ollama", "rm", name],
+            detail="Removes the model %s. ollama pull %s downloads it again." % (name, name)))
+    if not listed and str(models) in size:
+        why = ("Ollama isn't running, so its models can't be listed. Open Ollama and scan again to remove them one by one."
+               if runner.which("ollama") else "Ollama isn't installed, but its models are still here.")
+        out.append(_reveal("ollama", models, size[str(models)], "Ollama models", "tools", why))
+    if str(archives) in size:
+        out.append(_reveal("archives", archives, size[str(archives)], "Xcode archives", "tools",
+                           "Keep the archives of builds you shipped: they're needed to read crash reports. "
+                           "Delete old ones in Xcode, Window, Organizer."))
+    if str(claude) in size:
+        out.append(_reveal("claude", claude, size[str(claude)], "Claude desktop app data", "tools",
+                           "Clear Claude's caches in the Claude app, Settings, Storage. "
+                           "Don't delete this folder by hand while the app is installed."))
+    return out + places.suggestions(runner, home) + editors.suggestions(runner, home)
+
+
+def ollama_models(runner: Runner) -> list[tuple[str, int]]:
+    res = runner.run(["ollama", "list"], timeout=30)
+    found = []
+    for line in res.out.splitlines()[1:] if res.ok else []:
+        cols = line.split()
+        if len(cols) >= 4:
+            try:
+                number = float(cols[2])
+            except ValueError:
+                continue
+            unit = {"KB": 1, "MB": 1024, "GB": 1048576, "TB": 1073741824}.get(cols[3].upper())
+            if unit:
+                found.append((cols[0], int(number * unit)))
+    return found
+
+
+def file_suggestions(s: Settings, home: Path, now: float) -> list[Suggestion]:
+    out: list[Suggestion] = []
+    min_bytes = s.LARGE_FILE_MB * 1048576
+    for folder in expand_dirs(s.LARGE_FILE_DIRS, home):
+        try:
+            if not os.path.isdir(folder):
+                continue
+        except OSError:
+            continue
+        base = len(folder.parts)
+        for dirpath, dirnames, filenames in os.walk(folder, onerror=lambda e: None):
+            here = Path(dirpath)
+            dirnames[:] = [d for d in dirnames if not d.startswith(".") and len(here.parts) - base < 3
+                           and not (here / d).is_symlink() and not d.endswith((".app", ".photoslibrary", ".fcpbundle"))]
+            for name in filenames:
+                path = here / name
+                try:
+                    st = path.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                age = days_ago(st.st_mtime, now)
+                on_disk = st.st_blocks * 512
+                if getattr(st, "st_flags", 0) & SF_DATALESS:
+                    on_disk = 0
+                if on_disk >= min_bytes and age >= s.LARGE_FILE_DAYS and '"' not in name and "|" not in name:
+                    out.append(_reveal("file:%s" % path, path, on_disk // 1024,
+                                       "%s · in %s" % (clean(name), clean(folder.name)), "files",
+                                       "Last changed %s. Shown in Finder: delete it there if you don't need it." % ago(age)))
+    return out
+
+
+def _reveal(sid: str, path: Path, kb: int, label: str, category: str, detail: str) -> Suggestion:
+    return Suggestion(id=sid, kind="reveal", kb=kb, label=label, detail=detail, category=category, paths=[str(path)])
+
+
+def _listing(lines: list[str], limit: int = 8) -> str:
+    shown = lines[:limit]
+    if len(lines) > limit:
+        shown.append("and %d more" % (len(lines) - limit))
+    return "\n".join(shown)
+
+
+def scan(s: Settings, runner: Runner, home: Path | None = None, now: float | None = None) -> list[Suggestion]:
+    home = home or Path.home()
+    now = now if now is not None else time.time()
+    roots = expand_dirs(s.PROJECT_DIRS, home)
+    found: list[Suggestion] = []
+    def files():
+        found = spotlight.large_files(s, runner, home, now)
+        return file_suggestions(s, home, now) if found is None else found
+
+    for part in (lambda: project_suggestions(s, runner, roots, now), lambda: tool_suggestions(runner, home),
+                 files, lambda: spotlight.idle_apps(s, runner, now), lambda: spotlight.runtimes(s, runner, now)):
+        try:
+            found += part()
+        except OSError:
+            pass    # a folder macOS won't let us read: the other parts still count
+    found = [x for x in found if x.kb >= s.SUGGEST_MIN_MB * 1024]
+    found.sort(key=lambda x: -x.kb)
+    return found
+
+
+# ---------------------------------------------------------------------- saved results
+
+def note_growth(items: list[Suggestion], previous: list[Suggestion]) -> None:
+    """Set grown_kb on each item from its size in the previous scan."""
+    before = {x.id: x.kb for x in previous}
+    for x in items:
+        if x.id in before:
+            x.grown_kb = x.kb - before[x.id]
+
+
+def save(state: State, items: list[Suggestion], now: float) -> None:
+    state.dir.mkdir(parents=True, exist_ok=True)
+    tmp = state.suggestions_file.with_name(state.suggestions_file.name + ".tmp")
+    tmp.write_text(json.dumps({"scanned_at": int(now), "items": [asdict(x) for x in items]}, indent=1), encoding="utf-8")
+    tmp.replace(state.suggestions_file)
+
+
+def load(state: State) -> tuple[int | None, list[Suggestion]]:
+    """(when the last scan ran, its suggestions). (None, []) if there was none."""
+    try:
+        data = json.loads(state.suggestions_file.read_text(encoding="utf-8"))
+        return int(data["scanned_at"]), [Suggestion(**item) for item in data["items"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, []
+
+
+# ---------------------------------------------------------------------- actions
+
+def refresh_menu(runner: Runner) -> None:
+    """Ask SwiftBar to draw the menu again now, so it shows that a scan started or ended."""
+    runner.run(["open", "-g", "swiftbar://refreshplugin?name=mac-reaper"], timeout=10)
+
+
+def find_space(s: Settings, state: State, runner: Runner, quiet: bool, home: Path | None = None) -> list[Suggestion]:
+    home = home or Path.home()
+    if state.scanning() is not None:
+        state.log("find space: a scan is already running")
+        return []
+    now = state.clock()
+    state.start_scan()
+    refresh_menu(runner)
+    try:
+        items = scan(s, runner, home=home, now=now)
+        note_growth(items, load(state)[1])
+        save(state, items, now)
+        try:
+            diskmap.save(state, diskmap.scan(runner, home, now))
+        except OSError as exc:
+            state.log("find space: could not map the disk: %s" % exc)
+    finally:
+        state.end_scan()
+    refresh_menu(runner)
+    total = sum(x.kb for x in items)
+    state.log("find space: %d suggestions, %s, took %d s" % (len(items), human(total), max(0, state.clock() - now)))
+    if not quiet:
+        message = ("Found %s you could free, in %d places. Open the menu's Find more space to review it."
+                   % (human(total), len(items))) if items else "Found nothing big to clear."
+        dialogs.notify(runner, "Mac Reaper", message)
+    return items
+
+
+def free(s: Settings, state: State, runner: Runner, item_id: str, home: Path | None = None) -> int:
+    """Carry out one suggestion after a confirmation. Returns the KB freed."""
+    home = home or Path.home()
+    _, items = load(state)
+    item = next((x for x in items if x.id == item_id), None)
+    if item is None:
+        state.log("find space: no suggestion %s; scan again" % item_id)
+        dialogs.notify(runner, "Mac Reaper", "That suggestion is out of date. Choose Scan again in the menu.")
+        return 0
+
+    if item.kind == "reveal":
+        message = "%s (%s)\n\n%s" % (item.label, human(item.kb), item.detail)
+        if not dialogs.confirm(runner, message, "Show in Finder", s.DIALOG_TIMEOUT_SEC):
+            return 0
+        runner.run(["open", "-R", item.paths[0]], timeout=15)
+        state.log("find space: showed %s in Finder" % item.paths[0])
+        return 0
+
+    if item.kind == "delete":
+        roots = expand_dirs(s.PROJECT_DIRS, home)
+        ok_paths, refused = [], []
+        for path in item.paths:
+            if item.id.startswith("place:"):
+                why = places.still_deletable(Path(path), home)
+            else:
+                why = still_deletable(runner, Path(path), home, roots)
+            (refused if why else ok_paths).append((path, why))
+        if not ok_paths:
+            state.log("find space: nothing deleted for %s: %s" % (item.label, refused[0][1] if refused else "nothing listed"))
+            _drop(state, item_id)
+            return 0
+        message = "Delete %s (%s)?\n\n%s" % (item.label, human(item.kb), item.detail)
+        if not dialogs.confirm(runner, message, "Delete", s.DIALOG_TIMEOUT_SEC):
+            state.log("find space: not deleted (you said not now): %s" % item.label)
+            return 0
+        size = sizes_kb(runner, [Path(p) for p, _ in ok_paths])
+        freed = 0
+        for path, _ in ok_paths:
+            try:
+                shutil.rmtree(path)
+                freed += size.get(path, 0)
+            except OSError as exc:
+                state.log("find space: could not delete %s: %s" % (path, exc))
+        for path, why in refused:
+            state.log("find space: kept %s because %s" % (path, why))
+    else:
+        commands = item.commands or [item.command]
+        runs = (" ".join(commands[0]) if len(commands) == 1
+                else "%s, for each of the %d" % (" ".join(commands[0][:-1]), len(commands)))
+        message = "%s (%s)\n\n%s\n\nThis runs: %s" % (item.label, human(item.kb), item.detail, runs)
+        if not dialogs.confirm(runner, message, "Run", s.DIALOG_TIMEOUT_SEC):
+            state.log("find space: not run (you said not now): %s" % item.label)
+            return 0
+        from .system import read_disk
+        before = read_disk(runner).free_kb
+        failed = []
+        for command in commands:
+            res = runner.run(command, timeout=600)
+            if not res.ok:
+                failed.append(command)
+                state.log("find space: %s failed: %s" % (" ".join(command), (res.err or res.out).strip()[:200]))
+        freed = max(0, read_disk(runner).free_kb - before)
+        if failed:
+            dialogs.notify(runner, "Mac Reaper", "%s: %d of %d steps didn't finish. The log has the details."
+                           % (item.label, len(failed), len(commands)))
+            if len(failed) == len(commands):
+                return freed
+
+    state.add_history("approved", freed, "space:" + item.category, item.label)
+    state.log("find space: freed %s from %s" % (human(freed), item.label))
+    _drop(state, item_id)
+    return freed
+
+
+def _drop(state: State, item_id: str) -> None:
+    when, items = load(state)
+    if when is not None:
+        save(state, [x for x in items if x.id != item_id], when)

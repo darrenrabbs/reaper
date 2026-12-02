@@ -1,4 +1,4 @@
-from mac_reaper.state import AppMemory
+from mac_reaper.state import AppMemory, State
 
 from helpers import NOW, ReaperDirTest
 
@@ -49,3 +49,30 @@ class StateTest(ReaperDirTest):
         st = self.state()
         st.log("check: 94% full", echo=False)
         self.assertEqual(st.log_tail(1), ["2026-12-02 16:15:00 check: 94% full"])
+
+
+class DiskTrendTest(ReaperDirTest):
+    def test_samples_at_most_every_ten_minutes(self):
+        clock = [NOW]
+        state = State(self.dir, clock=lambda: clock[0])
+        for step, free in ((0, 9000000), (300, 8900000), (600, 8800000), (1200, 8000000)):
+            clock[0] = NOW + step
+            state.add_disk_sample(free, 5000)
+        self.assertEqual(state.disk_samples(), [(int(NOW), 9000000, 5000), (int(NOW) + 600, 8800000, 5000),
+                                                (int(NOW) + 1200, 8000000, 5000)])
+
+    def test_old_samples_are_dropped(self):
+        self.write("disk.tsv", "%d\t1\t1\n%d\t2\t2\n" % (NOW - 8 * 86400 - 700, NOW - 86400))
+        self.state().add_disk_sample(3, 3)
+        self.assertEqual([r[1] for r in self.state().disk_samples()], [2, 3])
+
+    def test_trend_over_the_last_hour(self):
+        rows = [(NOW - 7200, 9000000, 1000), (NOW - 3000, 8500000, 2000), (NOW - 600, 7000000, 3000), (NOW, 6000000, 3500)]
+        self.write("disk.tsv", "".join("%d\t%d\t%d\n" % r for r in rows))
+        self.assertEqual(self.state().disk_trend(), (2500000, 1500, 50))
+
+    def test_no_trend_without_twenty_minutes_of_samples(self):
+        self.write("disk.tsv", "%d\t9000000\t1\n%d\t1\t1\n" % (NOW - 600, NOW))
+        self.assertIsNone(self.state().disk_trend())
+        self.write("disk.tsv", "garbage\n")
+        self.assertIsNone(self.state().disk_trend())

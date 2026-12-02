@@ -4,7 +4,7 @@ This is the Python port of mac-reaper.sh. It reads and writes the same files in
 ~/.mac-reaper, so the two versions can run side by side while the port is finished.
 """
 
-__version__ = "3.0.0.dev2"
+__version__ = "3.0.0b1"
 
 # Python 3.12 or later. Kept as plain code here because this file and the launchers must
 # still run on older versions long enough to say so.

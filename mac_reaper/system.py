@@ -77,6 +77,13 @@ def pressure_level(runner: Runner) -> int | None:
     return int(digits) if digits else None
 
 
+def memory_used_pct(runner: Runner) -> int | None:
+    """Percent of memory in use, from macOS's own free percentage (memory_pressure)."""
+    res = runner.run(["memory_pressure"], timeout=15)
+    match = re.search(r"free percentage:\s*(\d+)%", res.out) if res.ok else None
+    return 100 - int(match.group(1)) if match else None
+
+
 def mem_state(swap_mb: int, level: int | None, s: Settings) -> str:
     """fine, tight or critical. The pressure level decides when macOS reports one."""
     if level == 4:
@@ -96,6 +103,28 @@ def mem_state(swap_mb: int, level: int | None, s: Settings) -> str:
 
 _TOP_MEM = re.compile(r"^[0-9.]+[BKMG][+-]*$")
 
+# Everything running inside an iOS simulator counts as one entry: its apps can't be quit
+# on their own from the Mac, but the simulators can be shut down together.
+SIMULATOR = "iOS Simulator"
+# The runtime's own processes run from inside its .simruntime; the Mac-side services that
+# draw and run the simulators (SimMetalHost, SimRenderServer) run from CoreSimulator.framework,
+# and launchd_sim, which shows in ps with no path, is the parent of everything in a simulator.
+_SIMULATOR_PATHS = (".simruntime/", "/CoreSimulator/", "/CoreSimulator.framework/")
+_SIMULATOR_NAMES = {"launchd_sim"}
+
+
+def is_simulator(path: str) -> bool:
+    return path in _SIMULATOR_NAMES or any(marker in path for marker in _SIMULATOR_PATHS)
+
+
+def merge_simulator(rows: list[AppMemory]) -> list[AppMemory]:
+    """Rows with everything from the iOS simulators added up into one, biggest first."""
+    sim = [r for r in rows if r.name == SIMULATOR or is_simulator(r.path)]
+    if not sim:
+        return rows
+    rest = [r for r in rows if r not in sim] + [AppMemory(sum(r.mb for r in sim), SIMULATOR, "-")]
+    return sorted(rest, key=lambda r: -r.mb)
+
 
 def _top_mb(value: str) -> float:
     value = value.rstrip("+-")
@@ -109,6 +138,8 @@ def _top_mb(value: str) -> float:
 
 def _app_of(command: str) -> tuple[str, str | None]:
     """(name, .app path that can be quit or None) for a process's executable path."""
+    if is_simulator(command):
+        return SIMULATOR, None
     parts = command.split("/")
     name = parts[-1]
     for i, part in enumerate(parts):

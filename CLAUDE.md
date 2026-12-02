@@ -17,6 +17,9 @@ in progress on the `python` branch.
 - Python 3.12 or later, standard library only. On the Mac it runs on Homebrew's Python,
   `/opt/homebrew/bin/python3`, not the `/usr/bin/python3` from Xcode, which is 3.9 and past
   end of life. launchd and SwiftBar call it by that full path, with a bare environment.
+- Menu actions call the stable `/opt/homebrew/bin/python3` link, never the versioned path
+  the interpreter reports, which disappears when Homebrew updates Python. See
+  `python_for_actions()` in `cli.py`.
 - `mac_reaper/__init__.py`, `__main__.py` and `reaper.py` stay runnable on old Pythons so
   `check_python()` can say what's wrong. Modern syntax goes in the other modules.
 - Stay compatible with `~/.mac-reaper`: the same config keys, the same TSV files and

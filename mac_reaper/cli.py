@@ -1,15 +1,19 @@
 """Command line. The flags match mac-reaper.sh, so the SwiftBar plugin and launchd agent can
 switch to this version without other changes.
 
-Ported so far: --status and --menu (read-only). Every other command still runs in
-mac-reaper.sh; this version says so instead of guessing.
+Ported so far: --status and --menu. New in this version: --find-space, --free and
+--shutdown-simulators. Every other command is handed to the
+installed bash version, ~/.mac-reaper/mac-reaper.sh, with the same arguments, so the menu
+works in full while the rest is ported. Commands move over one at a time.
 """
 
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
-from . import __version__
+from . import __version__, processes, simulator, space
+from .fmt import human
 from .menu import Menu
 from .runner import Runner, ensure_path
 from .settings import Settings
@@ -17,13 +21,17 @@ from .state import State
 
 USAGE = """mac-reaper %s (Python): disk and memory watchdog for macOS, with a SwiftBar menu.
 
-  --status     disk, memory, what was cleared, what could be
-  --menu       print the SwiftBar menu
-  --version    print the version
+  --status          disk, memory, what was cleared, what could be
+  --menu            print the SwiftBar menu
+  --find-space      look for big things the routine clean-up leaves alone
+  --free <id>       act on one of those, after asking
+  --shutdown-simulators   shut down the iOS simulators to free memory, after asking
+  --stop-process <pid> <started>   stop a program left running from a terminal, after asking
+  --version         print the version
 
-Not ported yet (use mac-reaper.sh): --install, --install-plugin, --uninstall, --report,
---scan, --dry-run, --force, --clean-safe, --approve, --approve-all, --snooze, --app,
---quit-app, --kill-app, and the scheduled check (no arguments).
+Handed to ~/.mac-reaper/mac-reaper.sh until they are ported: --install, --install-plugin,
+--uninstall, --report, --scan, --dry-run, --force, --clean-safe, --approve, --approve-all,
+--snooze, --app, --quit-app, --kill-app, and the scheduled check (no arguments).
 """ % __version__
 
 NOT_PORTED = {
@@ -31,6 +39,29 @@ NOT_PORTED = {
     "--force", "--clean-safe", "--approve", "--approve-all", "--snooze", "--app",
     "--quit-app", "--kill-app",
 }
+
+
+# Stable paths that survive Homebrew upgrades. The versioned path the interpreter reports
+# (…/Cellar/python@3.15/3.15.0/…/python3.15) disappears when Homebrew updates Python.
+STABLE_PYTHONS = ("/opt/homebrew/bin/python3", "/usr/local/bin/python3")
+
+
+def python_for_actions(executable: str | None = None, candidates: tuple[str, ...] = STABLE_PYTHONS) -> str:
+    """The interpreter SwiftBar menu actions should run.
+
+    $MAC_REAPER_PYTHON wins if set. Otherwise a stable path from `candidates` that points at
+    the interpreter running now. Otherwise the running interpreter itself, for example a
+    pyenv Python, which has no stable Homebrew link.
+    """
+    override = os.environ.get("MAC_REAPER_PYTHON")
+    if override:
+        return override
+    executable = executable or sys.executable
+    current = os.path.realpath(executable)
+    for path in candidates:
+        if os.path.exists(path) and os.path.realpath(path) == current:
+            return path
+    return executable
 
 
 def entry_path() -> str:
@@ -46,14 +77,26 @@ def entry_path() -> str:
     return str(first)
 
 
-def main(argv: list[str] | None = None, runner: Runner | None = None) -> int:
+def hand_to_bash(script: Path, argv: list[str], execv: Callable[[str, list[str]], None]) -> int:
+    """Run a command that isn't ported yet in the bash version, replacing this process."""
+    if not script.is_file():
+        command = argv[0] if argv else "The scheduled check"
+        print("%s is not in the Python version yet, and %s was not found." % (command, script), file=sys.stderr)
+        return 3
+    sys.stdout.flush()
+    execv("/bin/bash", ["/bin/bash", str(script)] + argv)
+    return 0  # only reached when execv is faked in tests
+
+
+def main(argv: list[str] | None = None, runner: Runner | None = None,
+         execv: Callable[[str, list[str]], None] = os.execv) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     command = argv[0] if argv else ""
     ensure_path()
     settings = Settings.load()
     state = State(settings.dir)
     runner = runner or Runner()
-    menu = Menu(settings, state, runner, sys.executable, entry_path())
+    menu = Menu(settings, state, runner, python_for_actions(), entry_path())
 
     if command == "--menu":
         print("\n".join(menu.render()))
@@ -61,12 +104,35 @@ def main(argv: list[str] | None = None, runner: Runner | None = None) -> int:
     if command == "--status":
         print("\n".join(menu.status()))
         return 0
+    if command == "--find-space":
+        items = space.find_space(settings, state, runner, quiet=sys.stdout.isatty())
+        if sys.stdout.isatty():
+            for x in items:
+                print("%-8s %10s  %s" % (x.kind, human(x.kb), x.label))
+            print("%d suggestions, %s in all" % (len(items), human(sum(x.kb for x in items))))
+        return 0
+    if command == "--free":
+        if len(argv) < 2:
+            print("usage: --free <id>   (ids are in --find-space and the menu)", file=sys.stderr)
+            return 2
+        state.log("menu action: --free %s" % argv[1])
+        space.free(settings, state, runner, argv[1])
+        return 0
+    if command == "--stop-process":
+        if len(argv) < 3 or not (argv[1].isdigit() and argv[2].isdigit()):
+            print("usage: --stop-process <pid> <started>   (both are in the menu)", file=sys.stderr)
+            return 2
+        state.log("menu action: --stop-process %s" % argv[1])
+        processes.stop(settings, state, runner, int(argv[1]), int(argv[2]))
+        return 0
+    if command == "--shutdown-simulators":
+        state.log("menu action: --shutdown-simulators")
+        simulator.shutdown(settings, state, runner)
+        return 0
     if command in ("--version", "-V"):
         print(__version__)
         return 0
     if command in NOT_PORTED:
-        print("%s is not in the Python version yet. Use mac-reaper.sh for it." % (command or "The scheduled check"),
-              file=sys.stderr)
-        return 3
+        return hand_to_bash(settings.dir / "mac-reaper.sh", argv, execv)
     print(USAGE, end="")
     return 0 if command in ("--help", "-h") else 2

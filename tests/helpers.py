@@ -29,13 +29,15 @@ TOP = ("Processes: 7 total\nPhysMem: 7513M used\n\nPID    MEM\n"
        "836    198M\n937    1200M+\n840    1022M-\n578    430M\n901    41M\n950    38M\n970    500K\n")
 
 
-def fake_mac(swap="5530.25M", pressure="2", **extra):
+def fake_mac(swap="5530.25M", pressure="2", mem_free="23", **extra):
     table = {
         "df": Result(0, DF),
         "sysctl -n vm.swapusage": Result(0, "total = 7168.00M  used = %s  free = 834.75M  (encrypted)\n" % swap),
         "sysctl -n kern.memorystatus_vm_pressure_level": Result(0, pressure + "\n"),
         "ps": Result(0, PS),
         "top": Result(0, TOP),
+        "memory_pressure": Result(0, "The system has 8589934592 (2097152 pages with a page size of 4096).\n"
+                                     "System-wide memory free percentage: %s%%\n" % mem_free),
         "pgrep": Result(1),
         "launchctl": Result(1),
         "defaults": Result(1),

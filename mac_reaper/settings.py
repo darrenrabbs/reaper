@@ -25,6 +25,18 @@ DEFAULTS: dict[str, Value] = {
     "SCAN_EVERY_MIN": 30,       # how often "could delete" sizes are refreshed when disk is fine
     "NOTIFY_EVERY_MIN": 60,     # minimum gap between repeats of the same warning or question
     "INTERVAL_SEC": 600,        # how often the schedule runs
+    # Python version only
+    "MENU_TITLE": "both",       # menu bar text: both, disk, memory or icon
+    "PROJECT_DIRS": "~/Developer:~/Projects:~/git_repos:~/code:~/src",  # where projects live; missing ones are skipped
+    "BUILD_IDLE_DAYS": 2,       # suggest build output not rebuilt for this many days
+    "DEPS_IDLE_DAYS": 14,       # suggest node_modules and .venv in projects idle this long
+    "LARGE_FILE_MB": 500,       # list files at least this big ...
+    "LARGE_FILE_DAYS": 30,      # ... and not changed for this many days ...
+    "LARGE_FILE_DIRS": "~/Downloads:~/Desktop:~/Movies",  # ... in these folders
+    "SUGGEST_MIN_MB": 100,      # leave out suggestions smaller than this
+    "APP_IDLE_DAYS": 90,        # suggest apps not opened for this many days
+    "RUNTIME_IDLE_DAYS": 30,    # suggest simulator runtimes not used for this many days
+    "DEV_PROCESS_HOURS": 2,     # offer to stop dev servers running longer than this
 }
 
 _LINE = re.compile(r"^\s*(?:export\s+)?([A-Z_][A-Z0-9_]*)=(.*)$")

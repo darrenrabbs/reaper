@@ -27,6 +27,16 @@ class PressureTest(unittest.TestCase):
         self.assertIsNone(system.pressure_level(FakeRunner({"sysctl": Result(1)})))
 
 
+class MemoryUsedTest(unittest.TestCase):
+    def test_from_free_percentage(self):
+        self.assertEqual(system.memory_used_pct(fake_mac(mem_free="23")), 77)
+        self.assertEqual(system.memory_used_pct(fake_mac(mem_free="100")), 0)
+
+    def test_unknown(self):
+        self.assertIsNone(system.memory_used_pct(FakeRunner({"memory_pressure": Result(1)})))
+        self.assertIsNone(system.memory_used_pct(FakeRunner({"memory_pressure": Result(0, "nothing useful\n")})))
+
+
 class MemStateTest(ReaperDirTest):
     def test_pressure_decides_when_known(self):
         s = self.settings()
@@ -79,6 +89,26 @@ class GroupMemoryTest(unittest.TestCase):
         self.assertEqual(self.by_name["Calculator"].path, "/System/Applications/Calculator.app")
         self.assertEqual(self.by_name["SwiftBar"].path, "-")
         self.assertEqual(self.by_name["WindowServer"].path, "-")
+
+    def test_simulator_processes_add_up_to_one_entry(self):
+        sim = "/private/var/run/com.apple.security.cryptexd/mnt/x/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.2.simruntime/Contents/Resources/RuntimeRoot"
+        ps = ("  10 100 %s/Applications/News.app/News\n"
+              "  11 100 %s/Applications/UnityPosterApp.app/UnityPosterApp\n"
+              "  12 100 %s/System/Library/CoreServices/SpringBoard.app/SpringBoard\n"
+              "  13 100 /Applications/Claude.app/Contents/MacOS/Claude\n") % (sim, sim, sim)
+        top = "PID MEM\n10 373M\n11 276M\n12 163M\n13 500M\n"
+        rows = system.group_memory(top, ps)
+        self.assertEqual(rows, [AppMemory(812, "iOS Simulator", "-"), AppMemory(500, "Claude", "/Applications/Claude.app")])
+
+    def test_merge_simulator_rows_written_by_bash(self):
+        rows = [AppMemory(5782, "Visual Studio Code", "/Applications/Visual Studio Code.app"),
+                AppMemory(373, "News", "/private/var/run/com.apple.security.cryptexd/mnt/x/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.2.simruntime/Contents/Resources/RuntimeRoot/Applications/News.app"),
+                AppMemory(300, "Music", "/Applications/Music.app"),
+                AppMemory(276, "UnityPosterApp", "/private/var/run/com.apple.security.cryptexd/mnt/x/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.2.simruntime/Contents/Resources/RuntimeRoot/Applications/UnityPosterApp.app"),
+                AppMemory(163, "SpringBoard", "-")]
+        self.assertEqual([(r.mb, r.name) for r in system.merge_simulator(rows)],
+                         [(5782, "Visual Studio Code"), (649, "iOS Simulator"), (300, "Music"), (163, "SpringBoard")])
+        self.assertEqual(system.merge_simulator(rows[:1]), rows[:1])
 
     def test_under_1_mb_is_dropped(self):
         self.assertNotIn("Finder", self.by_name)
