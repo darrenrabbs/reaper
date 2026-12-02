@@ -1,6 +1,8 @@
 # mac-reaper
 
-A disk and memory watchdog for macOS in one bash script, with a SwiftBar menu.
+A disk and memory watchdog for macOS, with a SwiftBar menu. Version 2 is one bash script.
+Version 3, now in preview, is a Python rewrite that also shows where your disk space goes
+and what inside each app is using memory. See [3.0 preview](#30-preview-python) below.
 
 It was written for an 8 GB Mac that kept filling its disk: memory ran out, macOS wrote
 many gigabytes of swap, the disk hit zero and the machine froze. The reaper clears
@@ -116,3 +118,120 @@ Everything lives in `~/.mac-reaper/`:
   "menu action" line, so a click that fails still leaves a trace.
 - The Trash is only reachable if `/bin/bash` has Full Disk Access; otherwise it is skipped.
 - The schedule is the launchd agent `local.mac-reaper` in `~/Library/LaunchAgents/`.
+
+## 3.0 preview (Python)
+
+Version 3 is a rewrite in Python, on the `python` branch. It is aimed at developers' Macs,
+where most of the space goes to build output, dependencies, simulators, editor extensions
+and downloaded models, and most of the memory goes to editors, browsers and virtual
+machines. It needs Python 3.12 or later from Homebrew (`brew install python`); the
+`/usr/bin/python3` that comes with Xcode is 3.9 and too old. It uses only the standard
+library and reads and writes the same `~/.mac-reaper` files as version 2, which still runs
+the background check, the report and the installer while the rest is ported.
+
+### What's new
+
+The menu bar shows disk and memory side by side, each with its own icon, and turns orange
+or red when either runs low. Each has a submenu.
+
+**Disk**
+
+- *Clear now*: the routine clean-up from version 2, split into "Needs your OK" and "Safe to clear".
+- *Find more space*: a scan for big things the routine clean-up leaves alone, in three groups:
+  - **Safe to delete** (green): comes back by itself. Build output in your projects
+    (`.build`, `DerivedData`, `cdk.out`, `.next`, `build-*` and more, skipping anything git
+    tracks and any release archive), tool caches (uv, Gradle, Maven, Cargo, Go, pnpm, Bun,
+    pre-commit, DerivedData, preview simulators), old versions of editor extensions and
+    JetBrains or Android Studio settings, old iOS device support files.
+  - **Check first** (orange): needs a reinstall or a download, or loses data.
+    `node_modules` and `.venv` in projects idle for two weeks, `_to_delete` folders,
+    iOS simulators, unused simulator runtimes, colima, Ollama models, and editor
+    extensions that haven't run since the oldest log the editor keeps.
+  - **Your call**: shown in Finder with advice. Large old files (found with Spotlight),
+    apps not opened for 90 days, all editor extensions, Hugging Face and LM Studio models,
+    pyenv and nvm versions, Android SDKs, Docker Desktop data, iPhone backups and Claude's
+    app data.
+
+  Every deletion asks first and checks the folder again just before deleting it. Items that
+  grew since the previous scan say by how much.
+- *Where the space goes*: how much macOS, your files, swap and Time Machine snapshots take,
+  from APFS, then your biggest folders three levels deep with what grew in the last week.
+- When free space falls by 1 GB or more in an hour, the Disk line says so and the submenu
+  says whether swap is the cause. Swap files live on the disk, so a memory problem often
+  shows up as a disk problem first.
+
+**Memory**
+
+- Apps using the most memory, with helpers and the background processes they started added
+  in. Each app opens a submenu showing what inside it uses the memory, for example an
+  editor's extension host and each language server by extension name.
+- Everything running in the iOS Simulator counts as one entry with "shut down…", and a
+  virtual machine is named after colima, Docker Desktop or the app that started it.
+- Programs started from a terminal hours ago and still holding memory, such as a dev
+  server, with the project they run in and "stop…".
+- "Restart recommended" when swap has stayed high for hours on a Mac that hasn't
+  restarted in a day.
+
+### How it finds things
+
+It asks macOS and the tools rather than walking the disk wherever it can: APFS for volume
+sizes, Spotlight for file sizes and when files and apps were last opened, `xcrun simctl`
+for simulator runtimes, `ollama list` for models, the editors' own logs for which
+extensions ran, `ps` and `top` for the process tree and memory footprint, and `lsof` for
+the folder a program was started in. One `du` pass per root covers the rest.
+
+### Try it
+
+With version 2 installed (see [Install](#install)):
+
+```
+brew install python
+curl -L -o ~/.mac-reaper/mac-reaper.pyz https://github.com/darrenrabbs/reaper/releases/download/v3.0.0b1/mac-reaper.pyz
+```
+
+Then copy `mac-reaper.1m.sh` from the same release into your SwiftBar plugin folder,
+replacing the one there. It draws the menu with the Python version when Homebrew's Python
+3.12+ and `~/.mac-reaper/mac-reaper.pyz` are present, and with version 2 otherwise, so
+removing the `.pyz` goes back.
+
+### Commands
+
+The Python version takes the same commands as version 2, handing the ones it hasn't ported
+yet to `~/.mac-reaper/mac-reaper.sh`. New ones:
+
+| Command | What it does |
+|---|---|
+| `--find-space` | Scan for more space and map where it goes |
+| `--free <id>` | Act on one suggestion, after asking |
+| `--shutdown-simulators` | Shut down the iOS simulators, after asking |
+| `--stop-process <pid> <started>` | Stop a program left running from a terminal, after asking |
+
+New settings in `~/.mac-reaper/config`:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `MENU_TITLE` | both | Menu bar text: `both`, `disk`, `memory` or `icon` |
+| `PROJECT_DIRS` | `~/Developer:~/Projects:~/git_repos:~/code:~/src` | Where to look for build output; missing folders are skipped |
+| `BUILD_IDLE_DAYS` | 2 | Suggest build output not rebuilt for this long |
+| `DEPS_IDLE_DAYS` | 14 | Suggest `node_modules` and `.venv` in projects idle this long |
+| `LARGE_FILE_MB` | 500 | Large files are at least this big … |
+| `LARGE_FILE_DAYS` | 30 | … and not opened or changed for this long |
+| `APP_IDLE_DAYS` | 90 | Suggest apps not opened for this long |
+| `RUNTIME_IDLE_DAYS` | 30 | Suggest simulator runtimes not used for this long |
+| `DEV_PROCESS_HOURS` | 2 | Offer to stop terminal programs running longer than this |
+| `SUGGEST_MIN_MB` | 100 | Leave out suggestions smaller than this |
+
+New files in `~/.mac-reaper`: `suggestions.json` (the last scan), `diskmap.json` (where
+the space goes, and a baseline about a week old), `apps.json` (memory by app, refreshed
+at most every five minutes) and `disk.tsv` (free space and swap every ten
+minutes, kept for a week).
+
+### Develop
+
+```
+/opt/homebrew/bin/python3 -m unittest discover -s tests
+/opt/homebrew/bin/python3 reaper.py --menu
+/opt/homebrew/bin/python3 tools/build_pyz.py
+```
+
+The last line builds `dist/mac-reaper.pyz`, a single file that runs the package.
