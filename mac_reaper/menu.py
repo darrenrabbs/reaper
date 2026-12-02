@@ -4,8 +4,6 @@ Menu actions run this program with the Python interpreter as the command, so a m
 click never depends on the script file being marked executable.
 """
 
-import base64
-import json
 from pathlib import Path
 
 from . import __version__, diskmap, processes, space, system
@@ -22,20 +20,22 @@ PLUGIN_NAME = "mac-reaper.1m.sh"
 PARENT = "bash=/usr/bin/true terminal=false"
 
 
-def _tinted(symbol: str, color: str) -> str:
-    """An SF Symbol drawn in one color. SwiftBar colors a line's icon through sfconfig
-    (base64 JSON); sfcolor only colors symbols written inside the text."""
-    config = json.dumps({"renderingMode": "Hierarchical", "colors": [color]}, separators=(",", ":"))
-    return "sfimage=%s sfconfig=%s" % (symbol, base64.b64encode(config.encode()).decode())
-
-
 GREEN, ORANGE = "#30D158", "#FF9F0A"
-# How Find more space groups its suggestions, with the badge each one gets.
+# How Find more space groups its suggestions: (group, heading, symbol, color).
+# The symbol goes inside the text with symbolize=true, because that is the only way
+# SwiftBar 2.1.1 colors one; it draws a line's own icon (sfimage) without color.
 SAFETY_GROUPS = (
-    ("safe", "Safe to delete · comes back by itself", _tinted("checkmark.shield.fill", GREEN)),
-    ("check", "Check first · needs a reinstall or loses data", _tinted("exclamationmark.triangle.fill", ORANGE)),
-    ("look", "Your call · opens in Finder", "sfimage=folder"),
+    ("safe", "Safe to delete · comes back by itself", "checkmark.shield.fill", GREEN),
+    ("check", "Check first · needs a reinstall or loses data", "exclamationmark.triangle.fill", ORANGE),
+    ("look", "Your call · opens in Finder", "folder", None),
 )
+
+
+def _badged(symbol: str, color: str | None, text: str) -> tuple[str, str]:
+    """(text with a leading symbol, the SwiftBar settings that draw it). Colons in the text
+    are swapped for a look-alike so SwiftBar doesn't read them as symbol names."""
+    settings = "symbolize=true" + (" sfcolor=%s" % color if color else "")
+    return ":%s: %s" % (symbol, text.replace(":", "\u2236")), settings
 
 
 def _param(value: str) -> str:
@@ -303,7 +303,7 @@ class Menu:
         if started is not None:
             head = "Find more space · scanning…"
         out = [head + " | %s sfimage=magnifyingglass" % PARENT]
-        for group, title, badge in SAFETY_GROUPS:
+        for group, title, symbol, color in SAFETY_GROUPS:
             members = [x for x in items if space.safety(x) == group]
             if not members:
                 continue
@@ -311,8 +311,8 @@ class Menu:
             for x in members[:8]:
                 verb = {"delete": "delete…", "command": "remove…"}.get(x.kind, "show in Finder")
                 grew = " · up %s" % human(x.grown_kb) if x.grown_kb >= 100 * 1024 else ""
-                out.append("--%s · %s%s · %s | %s %s"
-                           % (clean(x.label), human(x.kb), grew, verb, self.act("--free", x.id), badge))
+                text, look = _badged(symbol, color, "%s · %s%s · %s" % (clean(x.label), human(x.kb), grew, verb))
+                out.append("--%s | %s %s" % (text, self.act("--free", x.id), look))
             out.append("-----")
         if started is not None:
             out.append("--Scanning now · %s · you'll get a notification | size=12 sfimage=hourglass" % running)

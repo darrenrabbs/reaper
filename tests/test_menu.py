@@ -1,5 +1,4 @@
 import os
-import base64
 import json
 
 from mac_reaper import __version__
@@ -132,21 +131,27 @@ class MenuTest(ReaperDirTest):
         t = text(self.lines())
         i = t.index("--Find more space · 22.5 GB")
         self.assertEqual(t[i + 1:i + 11], ["----Safe to delete · comes back by itself · 1.1 GB",
-                                           "----myapp · build output · 1.1 GB · delete…", "-------",
+                                           "----:checkmark.shield.fill: myapp · build output · 1.1 GB · delete…", "-------",
                                            "----Check first · needs a reinstall or loses data · 5.8 GB",
-                                           "----iOS simulators · 5.8 GB · remove…", "-------",
+                                           "----:exclamationmark.triangle.fill: iOS simulators · 5.8 GB · remove…", "-------",
                                            "----Your call · opens in Finder · 15.6 GB",
-                                           "----Claude desktop app data · 15.6 GB · show in Finder", "-------",
+                                           "----:folder: Claude desktop app data · 15.6 GB · show in Finder", "-------",
                                            "----Scan again · last scan 3 hours ago"])
         lines = self.lines()
-        free = next(l for l in lines if l.startswith("----myapp"))
+        free = next(l for l in lines if l.startswith("----:checkmark.shield.fill: myapp"))
         self.assertIn('param2=--free param3=build:/Users/x/git_repos/myapp terminal', free)
-        self.assertIn("sfimage=checkmark.shield.fill sfconfig=", free)
-        config = json.loads(base64.b64decode(free.rsplit("sfconfig=", 1)[1]))
-        self.assertEqual(config, {"renderingMode": "Hierarchical", "colors": ["#30D158"]})
-        warn = next(l for l in lines if l.startswith("----iOS"))
-        self.assertEqual(json.loads(base64.b64decode(warn.rsplit("sfconfig=", 1)[1]))["colors"], ["#FF9F0A"])
-        self.assertTrue(next(l for l in lines if l.startswith("----Claude")).endswith("sfimage=folder"))
+        self.assertTrue(free.endswith("refresh=true symbolize=true sfcolor=#30D158"))
+        warn = next(l for l in lines if l.startswith("----:exclamationmark"))
+        self.assertTrue(warn.endswith("symbolize=true sfcolor=#FF9F0A"))
+        self.assertTrue(next(l for l in lines if l.startswith("----:folder:")).endswith("symbolize=true"))
+
+    def test_colons_in_a_label_are_not_read_as_symbols(self):
+        self.write("suggestions.json", json.dumps({"scanned_at": int(NOW), "items": [
+            {"id": "ollama:qwen3:4b", "kind": "command", "kb": 2621440, "label": "Ollama model qwen3:4b:q8", "detail": "d",
+             "category": "tools", "paths": [], "command": ["ollama", "rm", "qwen3:4b"]}]}))
+        line = next(l for l in self.lines() if "Ollama model" in l)
+        self.assertTrue(line.startswith("----:exclamationmark.triangle.fill: Ollama model qwen3\u22364b\u2236q8 · 2.5 GB"))
+        self.assertIn("param3=ollama:qwen3:4b", line)
 
     def test_scan_in_progress(self):
         self.write(".scanning", "%d\t%d\n" % (NOW - 20, os.getpid()))
