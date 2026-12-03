@@ -25,6 +25,12 @@ PS = (
     "  950  40000 /Applications/SwiftBar.app/Contents/MacOS/SwiftBar\n"
     "  970  30000 /System/Library/CoreServices/Finder.app/Contents/MacOS/Finder\n"
 )
+# What `ps -axo pid=,comm=` shows: the processes still running when the menu is drawn.
+RUNNING = (" 836 /Applications/Visual Studio Code.app/Contents/MacOS/Electron\n"
+           " 840 /Applications/Claude.app/Contents/MacOS/Claude\n"
+           " 203 /opt/homebrew/bin/node\n"
+           " 300 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/"
+           "com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine\n")
 TOP = ("Processes: 7 total\nPhysMem: 7513M used\n\nPID    MEM\n"
        "836    198M\n937    1200M+\n840    1022M-\n578    430M\n901    41M\n950    38M\n970    500K\n")
 
@@ -34,6 +40,7 @@ def fake_mac(swap="5530.25M", pressure="2", mem_free="23", **extra):
         "df": Result(0, DF),
         "sysctl -n vm.swapusage": Result(0, "total = 7168.00M  used = %s  free = 834.75M  (encrypted)\n" % swap),
         "sysctl -n kern.memorystatus_vm_pressure_level": Result(0, pressure + "\n"),
+        "ps -axo pid=,comm=": Result(0, RUNNING),
         "ps": Result(0, PS),
         "top": Result(0, TOP),
         "memory_pressure": Result(0, "The system has 8589934592 (2097152 pages with a page size of 4096).\n"
@@ -51,8 +58,9 @@ class ReaperDirTest(unittest.TestCase):
 
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix="reaper-test-"))
-        self._saved = {k: os.environ.get(k) for k in ("REAPER_DIR",)}
+        self._saved = {k: os.environ.get(k) for k in ("REAPER_DIR", "MAC_REAPER_STRICT")}
         os.environ["REAPER_DIR"] = str(self.dir)
+        os.environ["MAC_REAPER_STRICT"] = "1"    # a menu part that fails is a test failure
 
     def tearDown(self):
         shutil.rmtree(self.dir, ignore_errors=True)

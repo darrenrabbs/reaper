@@ -24,6 +24,16 @@ DEV_PROGRAMS = {"node", "python", "python3", "ruby", "java", "deno", "bun", "go"
 _EXTENSION_ARG = re.compile(r"/\.(?:vscode|cursor|windsurf)/extensions/([^/\s]+)/")
 _VERSION_SUFFIX = re.compile(r"-\d+(?:\.\d+)*(?:-[a-z0-9-]+)?$")
 VM = "com.apple.Virtualization.VirtualMachine"
+# Plain names for macOS processes that show up near the top of the list.
+FRIENDLY = {
+    "com.apple.WebKit.WebContent": "Web pages in Safari and other apps",
+    "com.apple.WebKit.GPU": "Web page graphics in Safari and other apps",
+    "fileproviderd": "iCloud Drive and cloud folders (fileproviderd)",
+    "WindowServer": "WindowServer (draws the screen)",
+    "mds_stores": "Spotlight indexing (mds_stores)",
+    "photoanalysisd": "Photos analysis (photoanalysisd)",
+    "kernel_task": "macOS kernel",
+}
 
 
 @dataclass
@@ -174,7 +184,7 @@ def group(procs: dict[int, Proc], names: dict[str, str], dev_hours: int) -> tupl
         found = owner(procs, proc)
         if found is None:
             base = os.path.basename(proc.comm)
-            name = vm_owner if base == VM and vm_owner else base
+            name = vm_owner if base == VM and vm_owner else FRIENDLY.get(base, base)
             path = None
             program = base.lower().rstrip("0123456789.")
             if (program in DEV_PROGRAMS or base.lower() in DEV_PROGRAMS) and _from_terminal(procs, proc) \
@@ -265,6 +275,8 @@ def load(state, max_age: int | None = None) -> dict:
         data = json.loads(state.apps_file.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+    if not isinstance(data, dict) or not isinstance(data.get("at", 0), (int, float)):
+        return {}
     if max_age is not None and state.clock() - data.get("at", 0) > max_age:
         return {}
     return data
@@ -284,6 +296,76 @@ def refresh(state, runner: Runner, home: Path, dev_hours: int, every: int = 300)
     except OSError:
         pass
     return data
+
+
+def invalidate(state) -> None:
+    """Forget the snapshot, so the next menu takes a fresh one."""
+    try:
+        state.apps_file.unlink()
+    except OSError:
+        pass
+
+
+def running(runner: Runner) -> tuple[list[str], set[int]] | None:
+    """Every running executable path and process id, or None if ps can't say."""
+    res = runner.run(["ps", "-axo", "pid=,comm="], timeout=10)
+    if not res.ok:
+        return None
+    comms, pids = [], set()
+    for line in res.out.splitlines():
+        pid, _, comm = line.strip().partition(" ")
+        if pid.isdigit():
+            pids.add(int(pid))
+            comms.append(comm.strip())
+    return comms, pids
+
+
+def still_running(data: dict, runner: Runner) -> dict:
+    """The snapshot without the apps and programs that have stopped since it was taken.
+
+    The snapshot is kept for a few minutes because measuring memory takes a moment, but
+    an app you just quit shouldn't stay in the menu until then. Checking what is still
+    running is one quick ps.
+    """
+    if not data:
+        return data
+    now = running(runner)
+    if now is None:
+        return data
+    comms, pids = now
+
+    def alive(app: dict) -> bool:
+        path = app.get("path") or "-"
+        if path.endswith(".app"):
+            return any(c.startswith(path + "/") for c in comms)
+        if app.get("name") == system.SIMULATOR:
+            return any(system.is_simulator(c) for c in comms)
+        if str(app.get("name", "")).endswith("virtual machine"):
+            return any(os.path.basename(c) == VM for c in comms)
+        return True
+
+    kept = dict(data)
+    kept["apps"] = [a for a in data.get("apps", []) if alive(a)]
+    kept["dev"] = [d for d in data.get("dev", []) if d.get("pid") in pids]
+    return kept
+
+
+def wait_until_gone(runner: Runner, path: str | None = None, pid: int | None = None,
+                    seconds: float = 8, sleep=None) -> bool:
+    """Wait for an app (by its .app path) or a process to exit. True once it has."""
+    import time
+    sleep = sleep or time.sleep
+    for _ in range(int(seconds * 2)):
+        now = running(runner)
+        if now is None:
+            return False
+        comms, pids = now
+        if path and not any(c.startswith(path + "/") for c in comms):
+            return True
+        if pid is not None and pid not in pids:
+            return True
+        sleep(0.5)
+    return False
 
 
 def apps_of(data: dict) -> list[App]:
@@ -317,6 +399,9 @@ def stop(s, state, runner: Runner, pid: int, started: int) -> bool:
         return False
     done = runner.run(["kill", str(pid)], timeout=10)
     state.log("dev process %d (%s): %s" % (pid, program, "stopped" if done.ok else "could not stop: " + done.err.strip()))
+    if done.ok:
+        wait_until_gone(runner, pid=pid, seconds=5)
+        invalidate(state)
     return done.ok
 
 

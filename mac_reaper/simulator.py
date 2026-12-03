@@ -25,4 +25,6 @@ def shutdown(s: Settings, state: State, runner: Runner) -> bool:
         dialogs.notify(runner, "Mac Reaper", "The simulators didn't shut down. The log has the details.")
         return False
     state.log("simulators: shut down, about %s of memory" % human(mb * 1024))
+    from .processes import invalidate
+    invalidate(state)
     return True

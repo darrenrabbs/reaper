@@ -323,6 +323,53 @@ class ProcessesTest(HomeTest):
         processes.refresh(self.state(), runner, self.home, 2)
         self.assertEqual(len(runner.calls), calls)
 
+    def test_still_running_drops_what_has_stopped(self):
+        data = {"at": 1, "booted": 1, "apps": [
+            {"name": "Visual Studio Code", "mb": 5000, "path": "/Applications/Visual Studio Code.app", "parts": []},
+            {"name": "Google Chrome", "mb": 698, "path": "/Applications/Google Chrome.app", "parts": []},
+            {"name": "iOS Simulator", "mb": 2900, "path": "-", "parts": []},
+            {"name": "colima virtual machine", "mb": 1900, "path": "-", "parts": []},
+            {"name": "WindowServer", "mb": 380, "path": "-", "parts": []}],
+            "dev": [{"pid": 203, "program": "node"}, {"pid": 999, "program": "node"}]}
+        runner = FakeRunner({"ps -axo pid=,comm=": Result(0, " 836 /Applications/Visual Studio Code.app/Contents/MacOS/Code\n"
+                                                               " 203 /opt/homebrew/bin/node\n")})
+        kept = processes.still_running(data, runner)
+        self.assertEqual([a["name"] for a in kept["apps"]], ["Visual Studio Code", "WindowServer"])
+        self.assertEqual([d["pid"] for d in kept["dev"]], [203])
+        self.assertEqual(len(data["apps"]), 5)
+        self.assertIs(processes.still_running(data, FakeRunner({"ps": Result(1)})), data)
+
+    def test_still_running_keeps_a_simulator_and_vm_that_run(self):
+        data = {"apps": [{"name": "iOS Simulator", "mb": 1, "path": "-"},
+                         {"name": "Claude workspace virtual machine", "mb": 1, "path": "-"}], "dev": []}
+        runner = FakeRunner({"ps -axo pid=,comm=": Result(0, " 5 /x/iOS 27.2.simruntime/Contents/Resources/RuntimeRoot/News\n"
+                                                               " 6 /System/x/com.apple.Virtualization.VirtualMachine\n")})
+        self.assertEqual(len(processes.still_running(data, runner)["apps"]), 2)
+
+    def test_wait_until_gone(self):
+        answers = iter([" 1 /Applications/X.app/Contents/MacOS/X\n", " 2 /bin/zsh\n"])
+        runner = FakeRunner({"ps -axo pid=,comm=": lambda a: Result(0, next(answers))})
+        naps = []
+        self.assertTrue(processes.wait_until_gone(runner, path="/Applications/X.app", sleep=naps.append))
+        self.assertEqual(naps, [0.5])
+        still = FakeRunner({"ps -axo pid=,comm=": Result(0, " 7 /bin/zsh\n")})
+        self.assertFalse(processes.wait_until_gone(still, pid=7, seconds=1, sleep=lambda s: None))
+
+    def test_friendly_names_for_macos_processes(self):
+        procs = {1: processes.Proc(1, 0, 0, "/sbin/launchd", "", 0),
+                 9: processes.Proc(9, 1, 1600, "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/"
+                                                "com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent", "", 10)}
+        apps, _ = processes.group(procs, {}, 2)
+        self.assertEqual(apps[0].name, "Web pages in Safari and other apps")
+
+    def test_stopping_forgets_the_snapshot(self):
+        self.write("apps.json", "{}")
+        started = int(NOW) - 3600
+        runner = self.stop_runner("01:00:00")
+        runner.table["ps -axo pid=,comm="] = Result(0, " 1 /sbin/launchd\n")
+        processes.stop(self.settings(), self.state(), runner, 203, started)
+        self.assertFalse((self.dir / "apps.json").exists())
+
     def stop_runner(self, etime, comm="/opt/homebrew/bin/node", button="Stop"):
         return FakeRunner({"ps -o etime=,comm= -p 203": Result(0, "%s %s\n" % (etime, comm)), "kill": Result(0),
                            "osascript": lambda a: Result(0, button + "\n") if "display dialog" in " ".join(a) else Result(0)})

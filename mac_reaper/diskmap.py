@@ -122,9 +122,10 @@ def scan(runner: Runner, home: Path, now: float) -> dict:
 
 def load(state: State) -> dict:
     try:
-        return json.loads(state.diskmap_file.read_text(encoding="utf-8"))
+        data = json.loads(state.diskmap_file.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+    return data if isinstance(data, dict) else {}
 
 
 def save(state: State, current: dict) -> None:

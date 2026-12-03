@@ -4,6 +4,7 @@ Menu actions run this program with the Python interpreter as the command, so a m
 click never depends on the script file being marked executable.
 """
 
+import os
 from pathlib import Path
 
 from . import __version__, diskmap, processes, space, system
@@ -90,15 +91,15 @@ class Menu:
 
         # ------------------------------------------------------------ disk
         state.add_disk_sample(disk.free_kb, swap)
-        trend = self.trend_lines()
+        trend = self.safe(self.trend_lines)
         drop = " · down %s" % trend[0][1] if trend else ""
         out.append(":internaldrive: Disk %d%% full · %s GB free%s | %s symbolize=true" % (disk.pct, gb(disk.free_kb), drop, PARENT))
         notes = [line for line, _ in trend]
         if swap >= 1024:
             notes.append("Swap is using %s of this disk; it shrinks as memory frees up | size=12 sfimage=memorychip"
                          % human(swap * 1024))
-        out.extend(_nest(notes + (["---"] if notes else []) + self.clear_now_lines() + ["---"]
-                         + self.find_space_lines() + self.where_lines(disk) + ["---"] + [
+        out.extend(_nest(notes + (["---"] if notes else []) + self.safe(self.clear_now_lines) + ["---"]
+                         + self.safe(self.find_space_lines) + self.safe(self.where_lines, disk) + ["---"] + [
             "Disk report · %s GB of %s GB used | %s sfimage=chart.pie"
             % (gb(disk.total_kb - disk.free_kb), gb(disk.total_kb), self.act("--report"))]))
         out.append("---")
@@ -110,16 +111,19 @@ class Menu:
         else:
             line = "Memory %s%s · swap %s" % (pct, mem, human(swap * 1024))
         out.append(":memorychip: %s | %s symbolize=true" % (line, PARENT))
-        snap = processes.refresh(state, self.runner, self.home, s.DEV_PROCESS_HOURS) if self.live else {}
+        snap = {}
+        if self.live:
+            snap = self.safe(processes.refresh, state, self.runner, self.home, s.DEV_PROCESS_HOURS, default={})
+            snap = self.safe(processes.still_running, snap, self.runner, default={})
         colima = system.colima_running(self.runner)
-        sub = self.restart_lines(snap, swap)
-        sub += (["---"] if sub else []) + self.app_lines(mem in ("tight", "critical"), snap, colima)
+        sub = self.safe(self.restart_lines, snap, swap)
+        sub += (["---"] if sub else []) + self.safe(self.app_lines, mem in ("tight", "critical"), snap, colima)
         if colima and not any(":colima-vm:" in line for line in sub):
             sub += ["---"] if sub else []
             sub.append("Stop colima to free memory | bash=%s param1=stop terminal=false refresh=true sfimage=stop.circle"
                        % _param(colima))
         sub = [line.replace(":colima-vm:", "") for line in sub]
-        dev = self.dev_lines(snap)
+        dev = self.safe(self.dev_lines, snap)
         if dev:
             sub += (["---"] if sub else []) + dev
         sub += ["---"] if sub else []
@@ -156,6 +160,18 @@ class Menu:
             out.append("--Last background check %s | size=12" % _age(state.clock() - last))
         out.append("--Mac Reaper %s (Python) | size=12" % __version__)
         return out
+
+    def safe(self, fn, *args, default=None):
+        """Run one part of the menu. If a damaged file or an odd reading breaks it, log
+        that and leave the part out rather than lose the whole menu."""
+        try:
+            return fn(*args)
+        except Exception as exc:    # the menu must always draw
+            if os.environ.get("MAC_REAPER_STRICT"):
+                raise
+            self.state.log("menu: left out %s after %s: %s" % (getattr(fn, "__name__", "a part"),
+                                                                type(exc).__name__, exc), echo=False)
+            return [] if default is None else default
 
     def trend_lines(self) -> list[tuple[str, str]]:
         """Lines that explain a fast fall in free space, each with the short form of the drop."""

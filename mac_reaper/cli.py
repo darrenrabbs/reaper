@@ -77,6 +77,23 @@ def entry_path() -> str:
     return str(first)
 
 
+APP_ACTIONS = {"--app", "--quit-app", "--kill-app"}
+
+
+def app_action(script: Path, argv: list[str], state: State, runner: Runner) -> int:
+    """Quit or force quit an app with the bash version's dialog, then make the menu show the
+    change: wait for the app to exit, forget the memory snapshot and ask SwiftBar to redraw."""
+    if not script.is_file():
+        print("%s is not in the Python version yet, and %s was not found." % (argv[0], script), file=sys.stderr)
+        return 3
+    res = runner.run(["/bin/bash", str(script)] + argv, timeout=900)
+    gone = processes.wait_until_gone(runner, path=argv[1])
+    processes.invalidate(state)
+    space.refresh_menu(runner)
+    state.log("menu action: %s %s finished, the app %s" % (argv[0], argv[1], "has quit" if gone else "is still running"))
+    return res.rc
+
+
 def hand_to_bash(script: Path, argv: list[str], execv: Callable[[str, list[str]], None]) -> int:
     """Run a command that isn't ported yet in the bash version, replacing this process."""
     if not script.is_file():
@@ -124,14 +141,18 @@ def main(argv: list[str] | None = None, runner: Runner | None = None,
             return 2
         state.log("menu action: --stop-process %s" % argv[1])
         processes.stop(settings, state, runner, int(argv[1]), int(argv[2]))
+        space.refresh_menu(runner)
         return 0
     if command == "--shutdown-simulators":
         state.log("menu action: --shutdown-simulators")
         simulator.shutdown(settings, state, runner)
+        space.refresh_menu(runner)
         return 0
     if command in ("--version", "-V"):
         print(__version__)
         return 0
+    if command in APP_ACTIONS and len(argv) >= 2:
+        return app_action(settings.dir / "mac-reaper.sh", argv, state, runner)
     if command in NOT_PORTED:
         return hand_to_bash(settings.dir / "mac-reaper.sh", argv, execv)
     print(USAGE, end="")

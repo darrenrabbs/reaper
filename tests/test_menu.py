@@ -265,6 +265,15 @@ class MenuTest(ReaperDirTest):
                       "param1=/Users/x/.mac-reaper/reaper.py param2=--stop-process param3=203 param4=1764000000 "
                       "terminal=false refresh=true sfimage=stop.circle", lines)
 
+    def test_an_app_that_has_quit_leaves_the_menu_at_once(self):
+        lines = self.live_menu(apps=[{"name": "Google Chrome", "mb": 698, "path": "/Applications/Google Chrome.app",
+                                      "parts": [["windows and tabs", 500], ["main", 198]]},
+                                     {"name": "Claude", "mb": 1900, "path": "/Applications/Claude.app", "parts": []}],
+                               dev=[{"pid": 4242, "started": 1, "program": "node", "project": "x", "mb": 300, "age": 9000}])
+        self.assertFalse(any("Google Chrome" in l for l in lines))
+        self.assertTrue(any(l.startswith("--Claude · 1.9 GB · quit…") for l in lines))
+        self.assertFalse(any("Left running from a terminal" in l for l in lines))
+
     def test_restart_hint(self):
         rows = "".join("%d\t9000000\t6000\n" % (NOW - m * 60) for m in (170, 120, 60, 10))
         self.write("disk.tsv", rows)
@@ -362,3 +371,39 @@ class StatusTest(ReaperDirTest):
     def test_status_writes_the_memory_snapshot(self):
         Menu(self.settings(), self.state(), fake_mac(), PY, ENTRY).status()
         self.assertTrue((self.dir / "memory.tsv").read_text().startswith("1398\tVisual Studio Code\t/Applications/"))
+
+
+class RobustnessTest(ReaperDirTest):
+    """The menu is drawn every minute: it must never fail, whatever state the files are in."""
+
+    FILES = ("candidates.tsv", "history.tsv", "memory.tsv", "suggestions.json", "diskmap.json", "apps.json",
+             "disk.tsv", ".snooze", ".stamp-check", ".scanning", "config")
+
+    def render(self, runner):
+        os.environ.pop("MAC_REAPER_STRICT", None)
+        menu = Menu(self.settings(), self.state(), runner, PY, ENTRY)
+        lines = menu.render()
+        self.assertTrue(lines[0].startswith((":internaldrive:", ":memorychip:", " |")))
+        self.assertTrue(lines[-1].startswith("--Mac Reaper"))
+        menu.status()
+        return lines
+
+    def test_garbage_in_every_file(self):
+        for junk in ("", "garbage\n", "\t\t\t\n", "{\"items\": 5}", "[1, 2]", "{\"apps\": [{\"name\": 1}], \"at\": 99999999999}",
+                     "1\t2\n", "\x00\xff\n"):
+            with self.subTest(junk=junk):
+                for name in self.FILES:
+                    (self.dir / name).write_text(junk, encoding="utf-8", errors="replace")
+                self.render(fake_mac())
+
+    def test_every_command_failing(self):
+        from mac_reaper.runner import FakeRunner
+        self.render(FakeRunner({}))
+
+    def test_odd_names_and_paths(self):
+        self.write("memory.tsv", '500\tMy "App" | Pro\t/Applications/My "App" | Pro.app\n300\t\t-\n')
+        self.write("suggestions.json", json.dumps({"scanned_at": int(NOW), "items": [
+            {"id": "file:/Users/x/a|b.iso", "kind": "reveal", "kb": 2 ** 21, "label": 'a|b "c".iso · in x', "detail": "d",
+             "category": "files", "paths": ["/Users/x/a|b.iso"], "command": []}]}))
+        for line in self.render(fake_mac()):
+            self.assertLessEqual(line.count(" | "), 1, line)

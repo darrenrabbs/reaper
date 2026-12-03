@@ -5,6 +5,8 @@ import os
 from mac_reaper import __version__
 from mac_reaper.cli import main, python_for_actions
 
+from mac_reaper.runner import Result
+
 from helpers import ReaperDirTest, fake_mac
 
 
@@ -28,13 +30,26 @@ class CliTest(ReaperDirTest):
 
     def test_commands_not_ported_yet_go_to_the_bash_version(self):
         script = self.write("mac-reaper.sh", "#!/bin/bash\n")
-        for args in (("--approve", "npm"), ("--app", "/Applications/Visual Studio Code.app"), ("--snooze", "60"), ()):
+        for args in (("--approve", "npm"), ("--snooze", "60"), ()):
             with self.subTest(args=args):
                 calls = []
                 with contextlib.redirect_stdout(io.StringIO()):
                     code = main(list(args), runner=fake_mac(), execv=lambda path, a: calls.append((path, a)))
                 self.assertEqual(code, 0)
                 self.assertEqual(calls, [("/bin/bash", ["/bin/bash", str(script)] + list(args))])
+
+    def test_quitting_an_app_refreshes_the_menu_once_it_has_gone(self):
+        script = self.write("mac-reaper.sh", "#!/bin/bash\n")
+        self.write("apps.json", "{}")
+        runner = fake_mac(**{"/bin/bash": Result(0), "open": Result(0)})
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = main(["--app", "/Applications/Google Chrome.app"], runner=runner,
+                        execv=lambda *a: self.fail("should not replace the process"))
+        self.assertEqual(code, 0)
+        self.assertIn(["/bin/bash", str(script), "--app", "/Applications/Google Chrome.app"], runner.calls)
+        self.assertIn(["open", "-g", "swiftbar://refreshplugin?name=mac-reaper"], runner.calls)
+        self.assertFalse((self.dir / "apps.json").exists())
+        self.assertIn("--app /Applications/Google Chrome.app finished, the app has quit", (self.dir / "reaper.log").read_text())
 
     def test_without_the_bash_version_it_says_so(self):
         code, out, err = self.run_cli("--approve", "npm")
