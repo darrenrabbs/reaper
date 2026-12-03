@@ -12,7 +12,7 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from . import __version__, processes, simulator, space
+from . import __version__, processes, simulator, space, watch
 from .fmt import human
 from .menu import Menu
 from .runner import Runner, ensure_path
@@ -25,6 +25,10 @@ USAGE = """mac-reaper %s (Python): disk and memory watchdog for macOS, with a Sw
   --menu            print the SwiftBar menu
   --find-space      look for big things the routine clean-up leaves alone
   --free <id>       act on one of those, after asking
+  --pick            one list of everything worth deleting, safe ones ticked; Enter deletes
+  --watch           one run of the watcher: scan when due, ask when the disk is low or something grew
+  --install-watch   run the watcher every WATCH_EVERY_MIN minutes (a launchd agent)
+  --uninstall-watch stop running the watcher
   --shutdown-simulators   shut down the iOS simulators to free memory, after asking
   --stop-process <pid> <started>   stop a program left running from a terminal, after asking
   --version         print the version
@@ -134,6 +138,20 @@ def main(argv: list[str] | None = None, runner: Runner | None = None,
             return 2
         state.log("menu action: --free %s" % argv[1])
         space.free(settings, state, runner, argv[1])
+        return 0
+    if command == "--watch":
+        result = watch.run(settings, state, runner)
+        if result not in ("nothing to do",):
+            state.log("watch: %s" % result)
+        return 0
+    if command == "--install-watch":
+        return 0 if watch.install(settings, state, runner, python_for_actions(), entry_path()) else 1
+    if command == "--uninstall-watch":
+        watch.uninstall(state, runner)
+        return 0
+    if command == "--pick":
+        state.log("menu action: --pick")
+        space.pick_and_free(settings, state, runner)
         return 0
     if command == "--stop-process":
         if len(argv) < 3 or not (argv[1].isdigit() and argv[2].isdigit()):

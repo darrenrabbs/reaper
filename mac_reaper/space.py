@@ -415,6 +415,8 @@ def note_growth(items: list[Suggestion], previous: list[Suggestion]) -> None:
     for x in items:
         if x.id in before:
             x.grown_kb = x.kb - before[x.id]
+        elif previous:
+            x.grown_kb = x.kb       # new since the previous scan, such as a model just downloaded
 
 
 def save(state: State, items: list[Suggestion], now: float) -> None:
@@ -440,7 +442,8 @@ def refresh_menu(runner: Runner) -> None:
     runner.run(["open", "-g", "swiftbar://refreshplugin?name=mac-reaper"], timeout=10)
 
 
-def find_space(s: Settings, state: State, runner: Runner, quiet: bool, home: Path | None = None) -> list[Suggestion]:
+def find_space(s: Settings, state: State, runner: Runner, quiet: bool, home: Path | None = None,
+               with_map: bool = True) -> list[Suggestion]:
     home = home or Path.home()
     if state.scanning() is not None:
         state.log("find space: a scan is already running")
@@ -452,10 +455,11 @@ def find_space(s: Settings, state: State, runner: Runner, quiet: bool, home: Pat
         items = scan(s, runner, home=home, now=now)
         note_growth(items, load(state)[1])
         save(state, items, now)
-        try:
-            diskmap.save(state, diskmap.scan(runner, home, now))
-        except OSError as exc:
-            state.log("find space: could not map the disk: %s" % exc)
+        if with_map:
+            try:
+                diskmap.save(state, diskmap.scan(runner, home, now))
+            except OSError as exc:
+                state.log("find space: could not map the disk: %s" % exc)
     finally:
         state.end_scan()
     refresh_menu(runner)
@@ -468,8 +472,9 @@ def find_space(s: Settings, state: State, runner: Runner, quiet: bool, home: Pat
     return items
 
 
-def free(s: Settings, state: State, runner: Runner, item_id: str, home: Path | None = None) -> int:
-    """Carry out one suggestion after a confirmation. Returns the KB freed."""
+def free(s: Settings, state: State, runner: Runner, item_id: str, home: Path | None = None, ask: bool = True) -> int:
+    """Carry out one suggestion, after a confirmation unless `ask` is False because the
+    user already chose it from the pick list. Returns the KB freed."""
     home = home or Path.home()
     _, items = load(state)
     item = next((x for x in items if x.id == item_id), None)
@@ -500,7 +505,7 @@ def free(s: Settings, state: State, runner: Runner, item_id: str, home: Path | N
             _drop(state, item_id)
             return 0
         message = "Delete %s (%s)?\n\n%s" % (item.label, human(item.kb), item.detail)
-        if not dialogs.confirm(runner, message, "Delete", s.DIALOG_TIMEOUT_SEC):
+        if ask and not dialogs.confirm(runner, message, "Delete", s.DIALOG_TIMEOUT_SEC):
             state.log("find space: not deleted (you said not now): %s" % item.label)
             return 0
         size = sizes_kb(runner, [Path(p) for p, _ in ok_paths])
@@ -518,7 +523,7 @@ def free(s: Settings, state: State, runner: Runner, item_id: str, home: Path | N
         runs = (" ".join(commands[0]) if len(commands) == 1
                 else "%s, for each of the %d" % (" ".join(commands[0][:-1]), len(commands)))
         message = "%s (%s)\n\n%s\n\nThis runs: %s" % (item.label, human(item.kb), item.detail, runs)
-        if not dialogs.confirm(runner, message, "Run", s.DIALOG_TIMEOUT_SEC):
+        if ask and not dialogs.confirm(runner, message, "Run", s.DIALOG_TIMEOUT_SEC):
             state.log("find space: not run (you said not now): %s" % item.label)
             return 0
         from .system import read_disk
@@ -539,6 +544,93 @@ def free(s: Settings, state: State, runner: Runner, item_id: str, home: Path | N
     state.add_history("approved", freed, "space:" + item.category, item.label)
     state.log("find space: freed %s from %s" % (human(freed), item.label))
     _drop(state, item_id)
+    return freed
+
+
+# ---------------------------------------------------------------------- the pick list
+
+STALE_AFTER = 6 * 3600
+MARKS = {"safe": "\u2705", "check": "\u26a0\ufe0f"}
+
+
+def pick_list(state: State, items: list[Suggestion]) -> tuple[list[str], list[object], int]:
+    """(lines to show, what each line does, how many are ticked to start with).
+
+    Safe things come first and start ticked; things that need a reinstall or lose data
+    follow, unticked. Things only you can judge are left out: they open in Finder instead.
+    """
+    entries: list[tuple[str, object]] = []
+    safe_kb, safe_n = state.sum_class("auto") if _has_candidates(state) else (0, 0)
+    if safe_n:
+        entries.append(("safe", ("routine", "--clean-safe", "Routine clean-up: app caches, Homebrew and simulators", safe_kb)))
+    for x in items:
+        if safety(x) == "safe":
+            entries.append(("safe", x))
+    ask_kb, ask_n = state.sum_class("confirm") if _has_candidates(state) else (0, 0)
+    if ask_n:
+        entries.append(("check", ("routine", "--approve-all", "Caches of apps that are open now", ask_kb)))
+    for x in items:
+        if safety(x) == "check":
+            entries.append(("check", x))
+    lines, actions = [], []
+    for n, (group, what) in enumerate(entries, start=1):
+        if isinstance(what, Suggestion):
+            label, kb = what.label, what.kb
+        else:
+            label, kb = what[2], what[3]
+        lines.append("%d. %s %s · %s" % (n, MARKS[group], clean(label).replace("\n", " "), human(kb) if kb > 0 else "size unknown"))
+        actions.append(what)
+    preselected = sum(1 for group, _ in entries if group == "safe")
+    return lines, actions, preselected
+
+
+def _has_candidates(state: State) -> bool:
+    try:
+        return state.candidates_file.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def pick_and_free(s: Settings, state: State, runner: Runner, home: Path | None = None, rescan: bool = True) -> int:
+    """Show every suggestion in one list, safe ones ticked; Enter deletes what is ticked."""
+    when, items = load(state)
+    if rescan and (when is None or state.clock() - when > STALE_AFTER):
+        dialogs.notify(runner, "Mac Reaper", "Looking for space first. The list opens in a minute or so.")
+        items = find_space(s, state, runner, quiet=True, home=home)
+    lines, actions, preselected = pick_list(state, items)
+    if not lines:
+        dialogs.notify(runner, "Mac Reaper", "Nothing to delete right now. Find more space lists things to look at in Finder.")
+        return 0
+    total = sum((a.kb if isinstance(a, Suggestion) else a[3]) for a in actions[:preselected])
+    prompt = ("Tick what to delete, then press Enter. The \u2705 ones come back by themselves and are ticked "
+              "(%s). The \u26a0\ufe0f ones need a reinstall or lose data." % human(total))
+    chosen = dialogs.pick(runner, prompt, lines, preselected)
+    if not chosen:
+        state.log("pick list: nothing chosen")
+        return 0
+    picked = [actions[lines.index(line)] for line in chosen]
+    risky = [a for a in picked if isinstance(a, Suggestion) and safety(a) == "check"
+             or not isinstance(a, Suggestion) and a[1] == "--approve-all"]
+    if risky:
+        names = "\n".join("\u2022 %s" % (a.label if isinstance(a, Suggestion) else a[2]) for a in risky)
+        message = "These need a reinstall or lose data:\n\n%s\n\nDelete them along with the rest?" % names
+        if not dialogs.confirm(runner, message, "Delete", s.DIALOG_TIMEOUT_SEC):
+            state.log("pick list: not deleted (you said not now at the check)")
+            return 0
+    freed = 0
+    script = state.dir / "mac-reaper.sh"
+    for action in picked:
+        if isinstance(action, Suggestion):
+            freed += free(s, state, runner, action.id, home=home, ask=False)
+        elif script.is_file():
+            flag = action[1]
+            args = ["/bin/bash", str(script), flag] + (["--yes"] if flag == "--approve-all" else [])
+            res = runner.run(args, timeout=900)
+            state.log("pick list: %s %s" % (flag, "done" if res.ok else "failed: " + (res.err or res.out).strip()[:200]))
+    state.log("pick list: freed %s from %d items" % (human(freed), len(picked)))
+    dialogs.notify(runner, "Mac Reaper", "Freed %s from %d items." % (human(freed), len(picked)) if freed
+                   else "Done. The routine clean-up's results are in the menu's Cleared today.")
+    refresh_menu(runner)
     return freed
 
 

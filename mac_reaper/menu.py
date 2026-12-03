@@ -98,7 +98,8 @@ class Menu:
         if swap >= 1024:
             notes.append("Swap is using %s of this disk; it shrinks as memory frees up | size=12 sfimage=memorychip"
                          % human(swap * 1024))
-        out.extend(_nest(notes + (["---"] if notes else []) + self.safe(self.clear_now_lines) + ["---"]
+        pick = ["Free up space… · pick from a list, press Enter | %s sfimage=sparkles" % self.act("--pick"), "---"]
+        out.extend(_nest(notes + (["---"] if notes else []) + pick + self.safe(self.clear_now_lines) + ["---"]
                          + self.safe(self.find_space_lines) + self.safe(self.where_lines, disk) + ["---"] + [
             "Disk report · %s GB of %s GB used | %s sfimage=chart.pie"
             % (gb(disk.total_kb - disk.free_kb), gb(disk.total_kb), self.act("--report"))]))
@@ -326,7 +327,7 @@ class Menu:
             out.append("--%s · %s | size=12" % (title, human(sum(x.kb for x in members))))
             for x in members[:8]:
                 verb = {"delete": "delete…", "command": "remove…"}.get(x.kind, "show in Finder")
-                grew = " · up %s" % human(x.grown_kb) if x.grown_kb >= 100 * 1024 else ""
+                grew = (" · new" if x.grown_kb == x.kb else " · up %s" % human(x.grown_kb)) if x.grown_kb >= 100 * 1024 else ""
                 text, look = _badged(symbol, color, "%s · %s%s · %s" % (clean(x.label), human(x.kb), grew, verb))
                 out.append("--%s | %s %s" % (text, self.act("--free", x.id), look))
             out.append("-----")

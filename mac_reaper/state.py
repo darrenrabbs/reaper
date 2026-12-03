@@ -235,6 +235,13 @@ class State:
             return False, label
         return self.clock() < int(end), label
 
+    def set_stamp(self, kind: str) -> None:
+        try:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            (self.dir / (".stamp-" + kind)).write_text("%d\n" % self.clock())
+        except OSError:
+            pass
+
     def stamp(self, kind: str) -> int | None:
         try:
             text = (self.dir / (".stamp-" + kind)).read_text().strip()

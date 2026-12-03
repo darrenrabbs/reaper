@@ -37,6 +37,9 @@ DEFAULTS: dict[str, Value] = {
     "APP_IDLE_DAYS": 90,        # suggest apps not opened for this many days
     "RUNTIME_IDLE_DAYS": 30,    # suggest simulator runtimes not used for this many days
     "DEV_PROCESS_HOURS": 2,     # offer to stop dev servers running longer than this
+    "WATCH_EVERY_MIN": 30,      # how often the watcher looks at free space
+    "WATCH_SCAN_HOURS": 2,      # it scans for candidates when the last scan is older than this
+    "WATCH_GROWTH_GB": 1,       # it asks when something grew this much since the previous scan
 }
 
 _LINE = re.compile(r"^\s*(?:export\s+)?([A-Z_][A-Z0-9_]*)=(.*)$")

@@ -346,7 +346,10 @@ class FreeTest(Home):
         old = [Suggestion("a", "delete", 100, "a", "d", "projects"), Suggestion("b", "delete", 500, "b", "d", "projects")]
         new = [Suggestion("a", "delete", 300, "a", "d", "projects"), Suggestion("c", "delete", 50, "c", "d", "projects")]
         space.note_growth(new, old)
-        self.assertEqual([x.grown_kb for x in new], [200, 0])
+        self.assertEqual([x.grown_kb for x in new], [200, 50])
+        fresh = [Suggestion("a", "delete", 300, "a", "d", "projects")]
+        space.note_growth(fresh, [])
+        self.assertEqual(fresh[0].grown_kb, 0)
 
     def test_unknown_suggestion(self):
         runner = self.runner(osascript=Result(0))

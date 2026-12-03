@@ -28,5 +28,35 @@ def confirm(runner: Runner, message: str, ok: str, timeout_sec: int = 120) -> bo
     return res.ok and res.out.strip() == ok
 
 
+_PICK = [
+    "-e", "on run argv",
+    "-e", "set k to (item 2 of argv) as integer",
+    "-e", "set theItems to items 3 thru -1 of argv",
+    "-e", "if k > 0 then",
+    "-e", "set defs to items 1 thru k of theItems",
+    "-e", "else",
+    "-e", "set defs to {}",
+    "-e", "end if",
+    "-e", "set picked to choose from list theItems with title \"Mac Reaper\" with prompt (item 1 of argv) "
+          "default items defs OK button name \"Delete\" cancel button name \"Not now\" "
+          "with multiple selections allowed and empty selection allowed",
+    "-e", "if picked is false then return \"\"",
+    "-e", "set AppleScript's text item delimiters to linefeed",
+    "-e", "return picked as text",
+    "-e", "end run",
+]
+
+
+def pick(runner: Runner, prompt: str, items: list[str], preselected: int, timeout_sec: int = 600) -> list[str]:
+    """A list to tick, with the first `preselected` items already ticked. Enter deletes the
+    ticked ones. Returns the chosen items, or [] for Not now."""
+    if not items:
+        return []
+    res = runner.run(["osascript"] + _PICK + [prompt, str(preselected)] + items, timeout=timeout_sec)
+    if not res.ok:
+        return []
+    return [line for line in res.out.splitlines() if line in items]
+
+
 def notify(runner: Runner, title: str, message: str) -> None:
     runner.run(["osascript"] + _NOTIFY + [title, message], timeout=15)

@@ -91,7 +91,10 @@ class MenuTest(ReaperDirTest):
         self.assertEqual(len(self.state().disk_samples()), 2)
 
     def test_nothing_to_clear(self):
-        self.assertEqual(text(self.lines(CALM_SWAP()))[3:6], ["--Nothing to clear right now", "-----", "--Find more space…"])
+        self.assertEqual(text(self.lines(CALM_SWAP()))[3:8], ["--Free up space… · pick from a list, press Enter", "-----",
+                                                             "--Nothing to clear right now", "-----", "--Find more space…"])
+        pick = self.lines(CALM_SWAP())[3]
+        self.assertIn("param2=--pick terminal=false refresh=true sfimage=sparkles", pick)
 
     def test_clear_items_sit_in_the_disk_submenu(self):
         self.write("candidates.tsv",
@@ -100,17 +103,17 @@ class MenuTest(ReaperDirTest):
                    "simulators\tauto\t-1\tUnavailable iOS simulators\t-\n"
                    "caches-open\tconfirm\t1572864\tCaches of open apps\topen now: Code\n")
         lines = self.lines(CALM_SWAP())
-        self.assertEqual(text(lines[3:12]), ["--Needs your OK · 1.5 GB", "--Caches of open apps · 1.5 GB · open now: Code",
+        self.assertEqual(text(lines[5:14]), ["--Needs your OK · 1.5 GB", "--Caches of open apps · 1.5 GB · open now: Code",
                                              "--Clear all of these…", "-----", "--Safe to clear · 13 MB",
                                              "--npm download cache · 13 MB",
                                              "--Clear all safe items now, plus 2 clean-up commands", "-----",
                                              "--Find more space…"])
-        self.assertIn("sfimage=trash", lines[5])
-        self.assertIn("param2=--approve param3=caches-open", lines[4])
+        self.assertIn("sfimage=trash", lines[7])
+        self.assertIn("param2=--approve param3=caches-open", lines[6])
 
     def test_only_safe_items(self):
         self.write("candidates.tsv", "npm\tauto\t13584\tnpm download cache\t-\nbrew\tauto\t-1\tbrew\t-\n")
-        self.assertEqual(text(self.lines(CALM_SWAP()))[3:6], ["--Safe to clear · 13 MB", "--npm download cache · 13 MB",
+        self.assertEqual(text(self.lines(CALM_SWAP()))[5:8], ["--Safe to clear · 13 MB", "--npm download cache · 13 MB",
                                                    "--Clear all safe items now, plus 1 clean-up command"])
 
     def test_find_space_before_any_scan(self):
