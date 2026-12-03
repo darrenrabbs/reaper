@@ -110,6 +110,19 @@
   <h2>New in 3.0 <span style="font-weight:400;color:var(--mut);font-size:16px">preview</span></h2>
   <p>Version 3 is a rewrite in Python for Macs used for development, where most of the space goes to build output, dependencies, simulators, editor extensions and downloaded models, and most of the memory to editors, browsers and virtual machines. The menu bar shows disk and memory side by side, and each opens a submenu that says what to do about it.</p>
 
+  <h3 class="sec">Free up space in one list</h3>
+  <p>Everything that can go, biggest first, in one list. The safe items are already ticked: press Enter and they're deleted. Anything that needs a reinstall or loses data asks once more, and anything that changed since the scan is left alone with a note saying why.</p>
+  <div class="mm" role="img" aria-label="The Free up space list with sample data: safe items ticked, items to check first unticked">
+    <div class="h">Free up space · 22.4 GB could go · ticked items are safe</div>
+    <div class="ok"><i>✔︎</i>Routine clean-up · caches of closed apps, npm, Homebrew · 2.1 GB</div>
+    <div class="ok"><i>✔︎</i>weather-app · build output · 1.9 GB</div>
+    <div class="ok"><i>✔︎</i>Gradle caches · 1.2 GB</div>
+    <div class="yc"><i>▢</i>iOS 26.0 simulator runtime · last used 64 days ago · 8.1 GB</div>
+    <div class="yc"><i>▢</i>colima virtual machine · 4.0 GB</div>
+    <div class="yc"><i>▢</i>blog · node_modules · 614 MB</div>
+  </div>
+  <p class="sample">Sample data.</p>
+
   <h3 class="sec">Find more space</h3>
   <p>A scan for big things the routine clean-up leaves alone, grouped by how safe they are to delete. Every deletion asks first, and each folder is checked again just before it goes.</p>
   <div class="mm" role="img" aria-label="The Find more space submenu with sample data, grouped into safe to delete, check first and your call">
@@ -171,6 +184,23 @@
   </div>
   <p class="sample">Sample data.</p>
   <p>Everything running in the iOS Simulator counts as one entry you can shut down. A virtual machine is named after colima, Docker Desktop or the app that started it. Programs started from a terminal hours ago, such as a dev server, show the project they run in. When swap has stayed high for hours on a Mac that hasn't restarted in a day, the menu recommends a restart.</p>
+
+  <h3 class="sec">A watcher that asks before you run out</h3>
+  <p>Every 30 minutes a second background job reads free space, which costs nothing, and scans for space you could free when the last scan is two hours old or the disk is low. When the disk is low, or something grew by a gigabyte since the last scan, it says what grew and offers <i>Review…</i>, which opens the list above. It asks at most once an hour and stays quiet while warnings are snoozed.</p>
+
+  <h3 class="sec">Activity</h3>
+  <p>What Mac Reaper did lately, in plain words, without opening a terminal. Repeats fold into one line, memory warnings name the app using the most, and clicking a line shows it in full. The top two lines say when each background job last ran; click one to run it now. While it deletes something the menu bar shows a bin, and while it scans, an hourglass.</p>
+  <div class="mm" role="img" aria-label="The Activity submenu with sample data">
+    <div><i>◷</i>Background check every 10 min · last ran 4 min ago</div>
+    <div><i>◉</i>Watcher every 30 min · last look 12 min ago · nothing grew</div>
+    <div class="s"></div>
+    <div><i>⊖</i>21:31 · Freed 4.0 GB · colima virtual machine</div>
+    <div><i>?</i>21:30 · Kept weather-app/build: git tracks files in it</div>
+    <div><i>◉</i>21:12 · Watcher asked you: Disk 92% full · 18.2 GB free</div>
+    <div><i>⚠︎</i>18:25 · Warned: memory is tight · Visual Studio Code 7.2 GB · 3× since 15:02</div>
+  </div>
+  <p class="sample">Sample data.</p>
+  <p>launchd's timers pause while a Mac sleeps, and on some Macs a job stops firing after its first run. The menu redraws every minute while the Mac is awake, so it starts either job when it is more than two intervals late, puts the background check back on the schedule if macOS drops it, and says so in Activity.</p>
 
   <h3 class="sec">How it finds things</h3>
   <p>Wherever it can, it asks macOS and the tools instead of walking the disk:</p>
@@ -265,14 +295,15 @@ Compressor Info: … with <mark>18 swapfiles and LOW swap space</mark></pre>
   </ul>
 
   <h2>Install</h2>
-<pre>brew install --cask swiftbar
-git clone https://github.com/darrenrabbs/reaper.git
-bash reaper/mac-reaper.sh --install</pre>
-  <p>SwiftBar is only needed for the menu bar icon. Open it once and choose a plugin folder before running the last line. To remove everything, run the script with <code>--uninstall</code>.</p>
-  <p>To try the 3.0 preview on top of that:</p>
 <pre>brew install python
-curl -L -o ~/.mac-reaper/mac-reaper.pyz https://github.com/darrenrabbs/reaper/releases/download/v3.0.0b1/mac-reaper.pyz</pre>
-  <p>Then copy <code>mac-reaper.1m.sh</code> from the <a href="https://github.com/darrenrabbs/reaper/releases/tag/v3.0.0b1">same release</a> into your SwiftBar plugin folder, replacing the one there. It uses the preview when Homebrew's Python and the <code>.pyz</code> are present and version 2 otherwise, so deleting the <code>.pyz</code> goes back.</p>
+brew install --cask swiftbar
+open -a SwiftBar
+brew install darrenrabbs/reaper/mac-reaper
+mac-reaper setup</pre>
+  <p>Choose a plugin folder when SwiftBar first opens. <code>mac-reaper setup</code> installs the background check and the watcher and adds the menu to SwiftBar. This installs the 3.0 preview; it falls back to version 2 for anything not ported yet. To update, run <code>brew upgrade mac-reaper</code>, then <code>mac-reaper setup</code> again. To remove the background jobs and the menu, run <code>mac-reaper --uninstall</code>; your settings and history stay in <code>~/.mac-reaper</code>.</p>
+  <p>To install only version 2, the stable bash script:</p>
+<pre>git clone https://github.com/darrenrabbs/reaper.git
+bash reaper/mac-reaper.sh --install</pre>
 
   <h2>Status</h2>
   <p>Version 2 is the stable release. Version 3 is a preview that has run on one Mac so far. Both delete files, so check first: <code>--dry-run</code> shows a full clean-up without deleting anything, and everything in Find more space asks before it acts.</p>
