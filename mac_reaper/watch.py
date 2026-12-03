@@ -17,7 +17,71 @@ from .settings import Settings
 from .state import State
 
 LABEL = "local.mac-reaper.watch"
+CHECK_LABEL = "local.mac-reaper"        # the background check from version 2
 MAP_EVERY = 24 * 3600
+
+
+# ---------------------------------------------------------------------- keeping the background check alive
+
+def check_plist_path() -> Path:
+    return Path.home() / "Library/LaunchAgents" / (CHECK_LABEL + ".plist")
+
+
+def check_plist(script: Path, every_sec: int, reaper_dir: Path) -> str:
+    """The same agent mac-reaper.sh --install writes."""
+    return """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>%s</string>
+  <key>ProgramArguments</key>
+  <array><string>/bin/bash</string><string>%s</string></array>
+  <key>StartInterval</key><integer>%d</integer>
+  <key>RunAtLoad</key><true/>
+  <key>ProcessType</key><string>Background</string>
+  <key>LowPriorityIO</key><true/>
+  <key>Nice</key><integer>10</integer>
+  <key>StandardOutPath</key><string>%s/launchd.log</string>
+  <key>StandardErrorPath</key><string>%s/launchd.log</string>
+</dict>
+</plist>
+""" % (CHECK_LABEL, script, every_sec, reaper_dir, reaper_dir)
+
+
+def overdue(s: Settings, state: State) -> int | None:
+    """Seconds since the background check last ran, when that is more than three intervals."""
+    last = state.stamp("check")
+    if last is None:
+        return None
+    late = state.clock() - last
+    return int(late) if late > 3 * s.INTERVAL_SEC else None
+
+
+def heal_background_check(s: Settings, state: State, runner: Runner) -> str | None:
+    """Put the background check back on the schedule if macOS has dropped it, and run it now if
+    it is long overdue. Returns what it did, or None when all was well."""
+    script = state.dir / "mac-reaper.sh"
+    if not script.is_file():
+        return None
+    domain = "gui/%d" % os.getuid()
+    did = []
+    if not runner.run(["launchctl", "print", "%s/%s" % (domain, CHECK_LABEL)], timeout=15).ok:
+        path = check_plist_path()
+        try:
+            if not path.is_file():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(check_plist(script, s.INTERVAL_SEC, state.dir), encoding="utf-8")
+            ok = runner.run(["launchctl", "bootstrap", domain, str(path)], timeout=15).ok
+        except OSError:
+            ok = False
+        did.append("background check wasn't scheduled; %s" % ("scheduled it again" if ok else "couldn't schedule it"))
+    late = overdue(s, state)
+    if late is not None and not did:
+        runner.run(["/bin/bash", str(script)], timeout=600)
+        did.append("background check was %d min overdue; ran it" % (late // 60))
+    for line in did:
+        state.log("watch: %s" % line)
+    return "; ".join(did) or None
 
 
 def should_scan(s: Settings, state: State, low: bool) -> bool:
@@ -52,6 +116,7 @@ def prompt_text(disk: system.Disk, low: bool, items: list[space.Suggestion], gro
 def run(s: Settings, state: State, runner: Runner, home: Path | None = None) -> str:
     """One run of the watcher. Returns what it did, for the log and the tests."""
     home = home or Path.home()
+    heal_background_check(s, state, runner)
     disk = system.read_disk(runner)
     if not disk.ok:
         return "no disk reading"

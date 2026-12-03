@@ -99,3 +99,40 @@ class WatchTest(ReaperDirTest):
             watch.uninstall(self.state(), runner)
             self.assertFalse((self.dir / "agent.plist").exists())
         self.assertTrue(runner.calls[1][:2] == ["launchctl", "bootstrap"])
+
+
+class HealTest(ReaperDirTest):
+    def setUp(self):
+        super().setUp()
+        self.write("mac-reaper.sh", "#!/bin/bash\n")
+
+    def test_all_well_does_nothing(self):
+        self.write(".stamp-check", "%d\n" % (NOW - 300))
+        runner = FakeRunner({"launchctl": Result(0)})
+        self.assertIsNone(watch.heal_background_check(self.settings(), self.state(), runner))
+        self.assertEqual(len(runner.calls), 1)
+
+    def test_a_dropped_job_is_scheduled_again(self):
+        runner = FakeRunner({"launchctl": lambda a: Result(113, "", "Could not find service") if a[1] == "print" else Result(0)})
+        with mock.patch.object(watch, "check_plist_path", return_value=self.dir / "check.plist"):
+            done = watch.heal_background_check(self.settings(), self.state(), runner)
+        self.assertEqual(done, "background check wasn't scheduled; scheduled it again")
+        self.assertIn("<string>/bin/bash</string><string>%s</string>" % (self.dir / "mac-reaper.sh"),
+                      (self.dir / "check.plist").read_text())
+        self.assertEqual(runner.calls[1][:2], ["launchctl", "bootstrap"])
+
+    def test_an_overdue_check_runs_now(self):
+        self.write(".stamp-check", "%d\n" % (NOW - 3600))
+        runner = FakeRunner({"launchctl": Result(0), "/bin/bash": Result(0)})
+        done = watch.heal_background_check(self.settings(), self.state(), runner)
+        self.assertEqual(done, "background check was 60 min overdue; ran it")
+        self.assertIn(["/bin/bash", str(self.dir / "mac-reaper.sh")], runner.calls)
+
+    def test_the_menu_warns_when_it_is_overdue(self):
+        from mac_reaper.menu import Menu
+        from helpers import fake_mac
+        self.write(".stamp-check", "%d\n" % (NOW - 3600))
+        lines = Menu(self.settings(), self.state(), fake_mac(), "py", "e", live=False).render()
+        texts = [l.split(" | ")[0] for l in lines]
+        self.assertIn("Activity · background check stopped", texts)
+        self.assertIn("--Background check hasn't run since 15:15. The watcher restarts it; or run mac-reaper setup", texts)

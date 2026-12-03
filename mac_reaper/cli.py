@@ -91,7 +91,10 @@ def app_action(script: Path, argv: list[str], state: State, runner: Runner) -> i
         print("%s is not in the Python version yet, and %s was not found." % (argv[0], script), file=sys.stderr)
         return 3
     res = runner.run(["/bin/bash", str(script)] + argv, timeout=900)
+    state.set_busy("Waiting for %s to quit" % os.path.basename(argv[1]).removesuffix(".app"))
+    space.refresh_menu(runner)
     gone = processes.wait_until_gone(runner, path=argv[1])
+    state.clear_busy()
     processes.invalidate(state)
     space.refresh_menu(runner)
     state.log("menu action: %s %s finished, the app %s" % (argv[0], argv[1], "has quit" if gone else "is still running"))
@@ -141,6 +144,7 @@ def main(argv: list[str] | None = None, runner: Runner | None = None,
         return 0
     if command == "--watch":
         result = watch.run(settings, state, runner)
+        state.note_watch(result)
         if result not in ("nothing to do",):
             state.log("watch: %s" % result)
         return 0

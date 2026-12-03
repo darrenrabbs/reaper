@@ -7,7 +7,7 @@ click never depends on the script file being marked executable.
 import os
 from pathlib import Path
 
-from . import __version__, diskmap, processes, space, system
+from . import __version__, activity, diskmap, processes, space, system, watch
 from .fmt import clean, gb, human
 from .icon import ICON
 from .runner import Runner
@@ -70,7 +70,9 @@ class Menu:
         text = {"disk": disk_text, "memory": mem_text, "icon": ""}.get(str(s.MENU_TITLE), disk_text + "  " + mem_text)
         if snoozed:
             text = (text + "  zz").strip()
-        if self.state.scanning() is not None:
+        if self.state.busy() is not None:
+            text = (text + "  :trash:").strip()
+        elif self.state.scanning() is not None:
             text = (text + "  :hourglass:").strip()
         color = ""
         if system.is_crit(disk, s) or mem == "critical":
@@ -88,6 +90,9 @@ class Menu:
         today, week, ever = state.totals()
         snoozed, until = state.snooze()
         out: list[str] = [self.title(disk, mem, mem_pct, snoozed), "---"]
+        doing = self.safe(self.busy_lines)
+        if doing:
+            out += doing + ["---"]
 
         # ------------------------------------------------------------ disk
         state.add_disk_sample(disk.free_kb, swap)
@@ -132,6 +137,9 @@ class Menu:
         out.extend(_nest(sub))
         out.append("---")
 
+        # ------------------------------------------------------------ activity
+        out.extend(self.safe(self.activity_lines))
+
         # ------------------------------------------------------------ history, snooze, more
         out.append("Cleared today %s · 7 days %s | %s sfimage=checkmark.circle" % (human(today), human(week), PARENT))
         out.append("--All time %s | size=12" % human(ever))
@@ -173,6 +181,57 @@ class Menu:
             self.state.log("menu: left out %s after %s: %s" % (getattr(fn, "__name__", "a part"),
                                                                 type(exc).__name__, exc), echo=False)
             return [] if default is None else default
+
+    def busy_lines(self) -> list[str]:
+        """What Mac Reaper is doing right now, at the top of the menu."""
+        now = self.state.clock()
+        busy = self.state.busy()
+        if busy:
+            started, text = busy
+            return ["%s… · %s | size=13 sfimage=trash" % (clean(text), _age(now - started, exact=True).replace(" ago", ""))]
+        started = self.state.scanning()
+        if started is not None:
+            return ["Looking for space you could free… · %s | size=13 sfimage=hourglass"
+                    % _age(now - started, exact=True).replace(" ago", "")]
+        return []
+
+    def activity_lines(self) -> list[str]:
+        """Activity: the watcher's state and what Mac Reaper did lately, newest first."""
+        now = self.state.now()
+        last = self.state.last_watch()
+        on = watch.plist_path().exists()
+        if on and last:
+            status = "Watcher every %d min · last look %s · %s" % (
+                self.s.WATCH_EVERY_MIN, _age(self.state.clock() - last[0]), last[1])
+            head = "Activity · watcher looked %s" % _age(self.state.clock() - last[0])
+        elif on:
+            status = "Watcher every %d min · hasn't run yet" % self.s.WATCH_EVERY_MIN
+            head = "Activity · watcher on"
+        else:
+            status = None
+            head = "Activity · watcher off"
+        late = watch.overdue(self.s, self.state)
+        if late is not None:
+            head = "Activity · background check stopped"
+        out = ["%s | %s sfimage=list.bullet.rectangle" % (head, PARENT)]
+        if late is not None:
+            last = activity.when_text(self.state.now().fromtimestamp(self.state.stamp("check")), now)
+            out.append("--Background check hasn't run since %s. The watcher restarts it; or run mac-reaper setup | "
+                       "size=12 sfimage=exclamationmark.triangle" % last)
+        if status:
+            out.append("--%s | size=12 sfimage=eye" % clean(status))
+        else:
+            out.append("--Switch the watcher on: it looks for space every %d min and asks when it matters | %s sfimage=eye"
+                       % (self.s.WATCH_EVERY_MIN, self.act("--install-watch")))
+        out.append("-----")
+        items = activity.events(self.state)
+        if not items:
+            out.append("--Nothing yet | size=12")
+        for when, icon, text in items:
+            out.append("--%s · %s | size=12 sfimage=%s" % (activity.when_text(when, now), clean(text), icon))
+        out.append("-----")
+        out.append('--Open the full log | bash=/usr/bin/open param1=-t param2=%s terminal=false' % _param(str(self.state.log_file)))
+        return out
 
     def trend_lines(self) -> list[tuple[str, str]]:
         """Lines that explain a fast fall in free space, each with the short form of the drop."""

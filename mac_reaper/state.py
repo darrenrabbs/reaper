@@ -65,6 +65,8 @@ class State:
         self.suggestions_file = self.dir / "suggestions.json"
         self.disk_file = self.dir / "disk.tsv"
         self.scanning_file = self.dir / ".scanning"
+        self.busy_file = self.dir / ".busy"
+        self.watch_file = self.dir / ".watch-last"
         self.diskmap_file = self.dir / "diskmap.json"
         self.apps_file = self.dir / "apps.json"
 
@@ -211,6 +213,50 @@ class State:
         except OSError:
             return None     # the scan was stopped without cleaning up
         return started
+
+    def busy(self, max_age: int = 3600) -> tuple[int, str] | None:
+        """(when it started, what it is doing) while Mac Reaper is deleting or stopping something."""
+        rows = _rows(self.busy_file)
+        if not rows or len(rows[0]) < 3 or not (rows[0][0].isdigit() and rows[0][1].isdigit()):
+            return None
+        started, pid, text = int(rows[0][0]), int(rows[0][1]), rows[0][2]
+        if self.clock() - started > max_age:
+            return None
+        try:
+            os.kill(pid, 0)
+        except PermissionError:
+            pass
+        except OSError:
+            return None
+        return started, text
+
+    def set_busy(self, text: str) -> None:
+        try:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            clean_text = text.replace("\t", " ").replace("\n", " ")
+            self.busy_file.write_text("%d\t%d\t%s\n" % (self.clock(), os.getpid(), clean_text), encoding="utf-8")
+        except OSError:
+            pass
+
+    def clear_busy(self) -> None:
+        try:
+            self.busy_file.unlink()
+        except OSError:
+            pass
+
+    def note_watch(self, result: str) -> None:
+        """Remember the watcher's last run, for the menu, without a log line every 30 minutes."""
+        try:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            self.watch_file.write_text("%d\t%s\n" % (self.clock(), result), encoding="utf-8")
+        except OSError:
+            pass
+
+    def last_watch(self) -> tuple[int, str] | None:
+        rows = _rows(self.watch_file)
+        if not rows or not rows[0][0].isdigit():
+            return None
+        return int(rows[0][0]), rows[0][1] if len(rows[0]) > 1 else ""
 
     def start_scan(self) -> None:
         self.dir.mkdir(parents=True, exist_ok=True)

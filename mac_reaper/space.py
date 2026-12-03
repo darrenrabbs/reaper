@@ -475,6 +475,18 @@ def find_space(s: Settings, state: State, runner: Runner, quiet: bool, home: Pat
 def free(s: Settings, state: State, runner: Runner, item_id: str, home: Path | None = None, ask: bool = True) -> int:
     """Carry out one suggestion, after a confirmation unless `ask` is False because the
     user already chose it from the pick list. Returns the KB freed."""
+    try:
+        return _free(s, state, runner, item_id, home, ask)
+    finally:
+        if state.busy() is not None:
+            state.clear_busy()
+            refresh_menu(runner)
+
+
+ALREADY_GONE = ("is not installed", "not found", "No such file", "does not exist")
+
+
+def _free(s: Settings, state: State, runner: Runner, item_id: str, home: Path | None, ask: bool) -> int:
     home = home or Path.home()
     _, items = load(state)
     item = next((x for x in items if x.id == item_id), None)
@@ -501,13 +513,21 @@ def free(s: Settings, state: State, runner: Runner, item_id: str, home: Path | N
                 why = still_deletable(runner, Path(path), home, roots)
             (refused if why else ok_paths).append((path, why))
         if not ok_paths:
-            state.log("find space: nothing deleted for %s: %s" % (item.label, refused[0][1] if refused else "nothing listed"))
+            why = refused[0][1] if refused else "nothing listed"
+            state.log("find space: nothing deleted for %s: %s" % (item.label, why))
+            dialogs.notify(runner, "Mac Reaper", "Left %s alone: %s. Scan again to see it as it is now." % (item.label, why))
             _drop(state, item_id)
             return 0
         message = "Delete %s (%s)?\n\n%s" % (item.label, human(item.kb), item.detail)
+        if refused:
+            message += "\n\nThese will be kept, because they changed since the scan:\n%s" % "\n".join(
+                "\u2022 %s: %s" % (p, why) for p, why in refused[:5])
+            ask = True      # unsure about part of it: always ask
         if ask and not dialogs.confirm(runner, message, "Delete", s.DIALOG_TIMEOUT_SEC):
             state.log("find space: not deleted (you said not now): %s" % item.label)
             return 0
+        state.set_busy("Deleting %s" % item.label)
+        refresh_menu(runner)
         size = sizes_kb(runner, [Path(p) for p, _ in ok_paths])
         freed = 0
         for path, _ in ok_paths:
@@ -527,10 +547,15 @@ def free(s: Settings, state: State, runner: Runner, item_id: str, home: Path | N
             state.log("find space: not run (you said not now): %s" % item.label)
             return 0
         from .system import read_disk
+        state.set_busy("Removing %s" % item.label)
+        refresh_menu(runner)
         before = read_disk(runner).free_kb
         failed = []
         for command in commands:
             res = runner.run(command, timeout=600)
+            if not res.ok and any(text in (res.err + res.out) for text in ALREADY_GONE):
+                state.log("find space: %s: already gone" % " ".join(command))
+                continue
             if not res.ok:
                 failed.append(command)
                 state.log("find space: %s failed: %s" % (" ".join(command), (res.err or res.out).strip()[:200]))
@@ -624,8 +649,11 @@ def pick_and_free(s: Settings, state: State, runner: Runner, home: Path | None =
             freed += free(s, state, runner, action.id, home=home, ask=False)
         elif script.is_file():
             flag = action[1]
+            state.set_busy("Running the routine clean-up" if flag == "--clean-safe" else "Clearing caches of open apps")
+            refresh_menu(runner)
             args = ["/bin/bash", str(script), flag] + (["--yes"] if flag == "--approve-all" else [])
             res = runner.run(args, timeout=900)
+            state.clear_busy()
             state.log("pick list: %s %s" % (flag, "done" if res.ok else "failed: " + (res.err or res.out).strip()[:200]))
     state.log("pick list: freed %s from %d items" % (human(freed), len(picked)))
     dialogs.notify(runner, "Mac Reaper", "Freed %s from %d items." % (human(freed), len(picked)) if freed

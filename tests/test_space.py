@@ -286,9 +286,49 @@ class FreeTest(Home):
         runner = self.runner(**self.dialog("Delete"))
         self.assertEqual(space.free(self.settings(), self.state(), runner, "build:app", home=self.home), 0)
         self.assertTrue((real / "x").exists())
-        self.assertFalse(any(c[0] == "osascript" for c in runner.calls))
-        self.assertEqual(self.left(), [])
+        self.assertFalse(any("display dialog" in " ".join(c) for c in runner.calls))
+        notice = next(c for c in runner.calls if c[0] == "osascript")
+        self.assertIn("Left app · build output alone: it is no longer a folder", notice[-1])
         self.assertIn("nothing deleted for app · build output: it is no longer a folder", (self.dir / "reaper.log").read_text())
+        self.assertEqual(self.left(), [])
+
+    def test_a_partly_changed_item_always_asks_and_names_what_it_keeps(self):
+        self.repo("app")
+        a, b = self.make("app/build-a"), self.make("app/build-b")
+        self.save(self.delete_item(a, b))
+        runner = self.runner(tracked=("build-b",), **self.dialog("Delete"))
+        space.free(self.settings(), self.state(), runner, "build:app", home=self.home, ask=False)
+        dialog = next(c for c in runner.calls if "display dialog" in " ".join(c))
+        self.assertIn("These will be kept, because they changed since the scan:", dialog[-3])
+        self.assertIn("build-b: git tracks files in it", dialog[-3])
+        self.assertFalse(a.exists())
+        self.assertTrue(b.exists())
+
+    def test_busy_while_deleting_and_clear_afterwards(self):
+        self.repo("app")
+        a = self.make("app/build-a")
+        self.save(self.delete_item(a))
+        seen = []
+
+        def du(args):
+            seen.append(self.state().busy())
+            return Result(0, "204800\t%s\n" % args[-1])
+        runner = self.runner(du=du, **self.dialog("Delete"))
+        space.free(self.settings(), self.state(), runner, "build:app", home=self.home)
+        self.assertEqual([b[1] for b in seen if b], ["Deleting app · build output"])
+        self.assertIsNone(self.state().busy())
+        self.assertGreaterEqual(sum(1 for c in runner.calls if c[:2] == ["open", "-g"]), 2)
+
+    def test_a_command_for_something_already_gone_counts_as_done(self):
+        self.save(Suggestion("editor:code-unused", "command", 1, "VS Code · 2", "d", "tools", command=["code"],
+                             commands=[["code", "--uninstall-extension", "a.b"], ["code", "--uninstall-extension", "c.d"]]))
+        runner = self.runner(df=Result(1), code=lambda a: Result(1, "", "Extension 'c.d' is not installed.")
+                             if a[-1] == "c.d" else Result(0), **self.dialog("Run"))
+        space.free(self.settings(), self.state(), runner, "editor:code-unused", home=self.home)
+        log = (self.dir / "reaper.log").read_text()
+        self.assertIn("code --uninstall-extension c.d: already gone", log)
+        self.assertNotIn("failed", log)
+        self.assertEqual(self.left(), [])
 
     def test_only_the_safe_folders_are_deleted(self):
         self.repo("app")

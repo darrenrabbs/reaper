@@ -277,6 +277,30 @@ class MenuTest(ReaperDirTest):
         self.assertTrue(any(l.startswith("--Claude · 1.9 GB · quit…") for l in lines))
         self.assertFalse(any("Left running from a terminal" in l for l in lines))
 
+    def test_busy_shows_at_the_top_and_in_the_menu_bar(self):
+        self.write(".busy", "%d\t%d\tDeleting colima virtual machine\n" % (NOW - 20, os.getpid()))
+        lines = self.lines()
+        self.assertIn("  :trash: | ", lines[0])
+        self.assertEqual(lines[2], "Deleting colima virtual machine… · 20 s | size=13 sfimage=trash")
+        self.assertEqual(lines[3], "---")
+
+    def test_activity_submenu(self):
+        self.write("reaper.log", "2026-12-02 15:31:00 find space: freed 4.0 GB from colima virtual machine\n")
+        self.write(".watch-last", "%d\tscanned, nothing grew\n" % (NOW - 300))
+        from unittest import mock
+        from mac_reaper import watch
+        with mock.patch.object(watch, "plist_path", return_value=self.write("agent.plist", "x")):
+            t = text(self.lines())
+        i = t.index("Activity · watcher looked 5 min ago")
+        self.assertEqual(t[i + 1:i + 6], ["--Watcher every 30 min · last look 5 min ago · scanned, nothing grew", "-----",
+                                          "--15:31 · Freed 4.0 GB · colima virtual machine", "-----", "--Open the full log"])
+
+    def test_activity_offers_to_switch_the_watcher_on(self):
+        t = text(self.lines())
+        i = t.index("Activity · watcher off")
+        self.assertTrue(t[i + 1].startswith("--Switch the watcher on"))
+        self.assertIn("param2=--install-watch", next(l for l in self.lines() if l.startswith("--Switch the watcher on")))
+
     def test_restart_hint(self):
         rows = "".join("%d\t9000000\t6000\n" % (NOW - m * 60) for m in (170, 120, 60, 10))
         self.write("disk.tsv", rows)
