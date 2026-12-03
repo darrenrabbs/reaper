@@ -1,4 +1,5 @@
 import os
+import os
 from pathlib import Path
 from unittest import mock
 
@@ -135,4 +136,61 @@ class HealTest(ReaperDirTest):
         lines = Menu(self.settings(), self.state(), fake_mac(), "py", "e", live=False).render()
         texts = [l.split(" | ")[0] for l in lines]
         self.assertIn("Activity · background check stopped", texts)
-        self.assertIn("--Background check hasn't run since 15:15. The watcher restarts it; or run mac-reaper setup", texts)
+        self.assertIn("--Background check hasn't run since 15:15 · click to run it now", texts)
+        line = next(l for l in lines if l.startswith("--Background check hasn't run"))
+        self.assertIn("bash=/bin/launchctl param1=kickstart param2=gui/%d/local.mac-reaper" % os.getuid(), line)
+
+    def test_a_check_the_menu_just_started_is_not_run_twice(self):
+        self.write(".stamp-check", "%d\n" % (NOW - 3600))
+        self.write(".stamp-kick-check", "%d\n" % (NOW - 60))
+        runner = FakeRunner({"launchctl": Result(0), "/bin/bash": Result(0)})
+        self.assertIsNone(watch.heal_background_check(self.settings(), self.state(), runner))
+        self.assertNotIn(["/bin/bash", str(self.dir / "mac-reaper.sh")], runner.calls)
+
+
+class KeepRunningTest(ReaperDirTest):
+    def setUp(self):
+        super().setUp()
+        self.write("mac-reaper.sh", "#!/bin/bash\n")
+        self.uid = os.getuid()
+
+    def kicks(self, runner):
+        return [c[2] for c in runner.calls if c[:2] == ["launchctl", "kickstart"]]
+
+    def test_on_time_jobs_are_left_alone(self):
+        self.write(".stamp-check", "%d\n" % (NOW - 600))
+        runner = FakeRunner({"launchctl": Result(0)})
+        self.assertEqual(watch.keep_running(self.settings(), self.state(), runner), [])
+        self.assertEqual(runner.calls, [])
+
+    def test_a_late_check_is_started_once_per_interval(self):
+        self.write(".stamp-check", "%d\n" % (NOW - 25 * 60))
+        runner = FakeRunner({"launchctl": Result(0)})
+        state = self.state()
+        self.assertEqual(watch.keep_running(self.settings(), state, runner), ["check"])
+        self.assertEqual(self.kicks(runner), ["gui/%d/local.mac-reaper" % self.uid])
+        self.assertIn("menu: background check was 25 min late; started it", state.log_file.read_text())
+        self.assertEqual(watch.keep_running(self.settings(), state, runner), [])
+        self.assertEqual(len(self.kicks(runner)), 1)
+
+    def test_a_check_launchd_lost_is_scheduled_again(self):
+        self.write(".stamp-check", "%d\n" % (NOW - 25 * 60))
+        runner = FakeRunner({"launchctl": lambda a: Result(0) if a[1] == "bootstrap" else Result(113, "", "Could not find service")})
+        watch.keep_running(self.settings(), self.state(), runner)
+        self.assertIn(["launchctl", "bootstrap", "gui/%d" % self.uid, str(watch.check_plist_path())], runner.calls)
+
+    def test_a_late_watcher_is_started(self):
+        self.write(".stamp-check", "%d\n" % (NOW - 60))
+        self.write(".watch-last", "%d\tnothing to do\n" % (NOW - 75 * 60))
+        watch.plist_path().parent.mkdir(parents=True, exist_ok=True)
+        watch.plist_path().write_text("x")
+        runner = FakeRunner({"launchctl": Result(0)})
+        state = self.state()
+        self.assertEqual(watch.keep_running(self.settings(), state, runner), ["watch"])
+        self.assertEqual(self.kicks(runner), ["gui/%d/local.mac-reaper.watch" % self.uid])
+        self.assertIn("menu: watcher was 75 min late; started it", state.log_file.read_text())
+
+    def test_a_watcher_that_is_off_is_left_off(self):
+        self.write(".watch-last", "%d\tnothing to do\n" % (NOW - 75 * 60))
+        runner = FakeRunner({"launchctl": Result(0)})
+        self.assertEqual(watch.keep_running(self.settings(), self.state(), runner), [])

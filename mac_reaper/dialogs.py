@@ -15,6 +15,15 @@ _DIALOG = [
     "-e", "end run",
 ]
 
+_INFO = [
+    "-e", "on run argv",
+    "-e", "set answer to display dialog (item 1 of argv) with title \"Mac Reaper\" "
+          "buttons {(item 2 of argv), \"OK\"} default button \"OK\" "
+          "with icon note giving up after ((item 3 of argv) as integer)",
+    "-e", "return button returned of answer",
+    "-e", "end run",
+]
+
 _NOTIFY = [
     "-e", "on run argv",
     "-e", "display notification (item 2 of argv) with title (item 1 of argv)",
@@ -56,6 +65,12 @@ def pick(runner: Runner, prompt: str, items: list[str], preselected: int, timeou
     if not res.ok:
         return []
     return [line for line in res.out.splitlines() if line in items]
+
+
+def info(runner: Runner, message: str, other: str, timeout_sec: int = 300) -> bool:
+    """Show some information with an OK button and one more. True if the other was clicked."""
+    res = runner.run(["osascript"] + _INFO + [message, other, str(timeout_sec)], timeout=timeout_sec + 15)
+    return res.ok and res.out.strip() == other
 
 
 def notify(runner: Runner, title: str, message: str) -> None:

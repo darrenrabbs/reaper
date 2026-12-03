@@ -4,6 +4,7 @@ Menu actions run this program with the Python interpreter as the command, so a m
 click never depends on the script file being marked executable.
 """
 
+import datetime as dt
 import os
 from pathlib import Path
 
@@ -83,6 +84,8 @@ class Menu:
 
     def render(self) -> list[str]:
         s, state = self.s, self.state
+        if self.live:
+            self.safe(watch.keep_running, s, state, self.runner, default=[])
         disk = system.read_disk(self.runner)
         swap = system.swap_used_mb(self.runner) or 0
         mem = system.mem_state(swap, system.pressure_level(self.runner), s)
@@ -196,30 +199,40 @@ class Menu:
         return []
 
     def activity_lines(self) -> list[str]:
-        """Activity: the watcher's state and what Mac Reaper did lately, newest first."""
+        """Activity: how the two background jobs are doing, then what Mac Reaper did lately,
+        newest first. Each line can be clicked: a job's line runs it now, an event's line
+        shows it in full."""
         now = self.state.now()
+        clock = self.state.clock()
         last = self.state.last_watch()
         on = watch.plist_path().exists()
         if on and last:
-            status = "Watcher every %d min · last look %s · %s" % (
-                self.s.WATCH_EVERY_MIN, _age(self.state.clock() - last[0]), last[1])
-            head = "Activity · watcher looked %s" % _age(self.state.clock() - last[0])
+            watcher = "Watcher every %d min · last look %s · %s" % (
+                self.s.WATCH_EVERY_MIN, _age(clock - last[0]), last[1])
+            head = "Activity · watcher looked %s" % _age(clock - last[0])
         elif on:
-            status = "Watcher every %d min · hasn't run yet" % self.s.WATCH_EVERY_MIN
+            watcher = "Watcher every %d min · hasn't run yet" % self.s.WATCH_EVERY_MIN
             head = "Activity · watcher on"
         else:
-            status = None
+            watcher = None
             head = "Activity · watcher off"
         late = watch.overdue(self.s, self.state)
         if late is not None:
             head = "Activity · background check stopped"
         out = ["%s | %s sfimage=list.bullet.rectangle" % (head, PARENT)]
+
+        checked = self.state.stamp("check")
+        run_check = ("bash=/bin/launchctl param1=kickstart param2=gui/%d/%s terminal=false refresh=true tooltip=%s"
+                     % (os.getuid(), watch.CHECK_LABEL, _param("Run the background check now")))
         if late is not None:
-            last = activity.when_text(self.state.now().fromtimestamp(self.state.stamp("check")), now)
-            out.append("--Background check hasn't run since %s. The watcher restarts it; or run mac-reaper setup | "
-                       "size=12 sfimage=exclamationmark.triangle" % last)
-        if status:
-            out.append("--%s | size=12 sfimage=eye" % clean(status))
+            out.append("--Background check hasn't run since %s · click to run it now | %s sfimage=exclamationmark.triangle"
+                       % (activity.when_text(dt.datetime.fromtimestamp(checked), now), run_check))
+        elif checked is not None:
+            out.append("--Background check every %d min · last ran %s | %s sfimage=clock"
+                       % (max(1, self.s.INTERVAL_SEC // 60), _age(clock - checked), run_check))
+        if watcher:
+            out.append("--%s | %s tooltip=%s sfimage=eye" % (clean(watcher), self.act("--watch"),
+                                                            _param("Look for space you could free now")))
         else:
             out.append("--Switch the watcher on: it looks for space every %d min and asks when it matters | %s sfimage=eye"
                        % (self.s.WATCH_EVERY_MIN, self.act("--install-watch")))
@@ -227,8 +240,12 @@ class Menu:
         items = activity.events(self.state)
         if not items:
             out.append("--Nothing yet | size=12")
-        for when, icon, text in items:
-            out.append("--%s · %s | size=12 sfimage=%s" % (activity.when_text(when, now), clean(text), icon))
+        for e in items:
+            text = e.text
+            if e.count > 1 and e.first is not None:
+                text += " · %d× since %s" % (e.count, activity.when_text(e.first, now))
+            out.append("--%s · %s | %s size=12 sfimage=%s"
+                       % (activity.when_text(e.when, now), clean(text), self.act("--event", e.stamp), e.icon))
         out.append("-----")
         out.append('--Open the full log | bash=/usr/bin/open param1=-t param2=%s terminal=false' % _param(str(self.state.log_file)))
         return out

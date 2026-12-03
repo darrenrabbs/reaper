@@ -76,12 +76,64 @@ def heal_background_check(s: Settings, state: State, runner: Runner) -> str | No
             ok = False
         did.append("background check wasn't scheduled; %s" % ("scheduled it again" if ok else "couldn't schedule it"))
     late = overdue(s, state)
-    if late is not None and not did:
+    kicked = state.stamp("kick-check")
+    recently_kicked = kicked is not None and state.clock() - kicked < 300
+    if late is not None and not did and not recently_kicked:
         runner.run(["/bin/bash", str(script)], timeout=600)
         did.append("background check was %d min overdue; ran it" % (late // 60))
     for line in did:
         state.log("watch: %s" % line)
     return "; ".join(did) or None
+
+
+def keep_running(s: Settings, state: State, runner: Runner) -> list[str]:
+    """Start the background check and the watcher when launchd has let them fall behind.
+
+    launchd's timers are not reliable on a laptop: they pause while the Mac sleeps, and on
+    some Macs a job stops firing after its first run. The SwiftBar menu redraws every minute
+    while the Mac is awake, so it calls this to start a job that is more than two intervals
+    late. Each job is started at most once per interval. Returns what it started.
+    """
+    domain = "gui/%d" % os.getuid()
+    now = state.clock()
+    started = []
+
+    def due(kind: str, last: int | None, every: int) -> bool:
+        if last is None or now - last <= 2 * every:
+            return False
+        kicked = state.stamp("kick-" + kind)
+        return kicked is None or now - kicked >= every
+
+    check_every = s.INTERVAL_SEC
+    if (state.dir / "mac-reaper.sh").is_file() and due("check", state.stamp("check"), check_every):
+        state.set_stamp("kick-check")
+        late = (now - state.stamp("check")) // 60
+        if runner.run(["launchctl", "kickstart", "%s/%s" % (domain, CHECK_LABEL)], timeout=10).ok:
+            state.log("menu: background check was %d min late; started it" % late)
+        else:
+            heal_background_check(s, state, runner)
+        started.append("check")
+
+    watch_every = s.WATCH_EVERY_MIN * 60
+    last = state.last_watch()
+    if plist_path().is_file() and due("watch", last[0] if last else _mtime(plist_path()), watch_every):
+        state.set_stamp("kick-watch")
+        late = (now - (last[0] if last else _mtime(plist_path()))) // 60
+        target = "%s/%s" % (domain, LABEL)
+        ok = runner.run(["launchctl", "kickstart", target], timeout=10).ok
+        if not ok:
+            ok = runner.run(["launchctl", "bootstrap", domain, str(plist_path())], timeout=15).ok \
+                and runner.run(["launchctl", "kickstart", target], timeout=10).ok
+        state.log("menu: watcher was %d min late; %s" % (late, "started it" if ok else "couldn't start it"))
+        started.append("watch")
+    return started
+
+
+def _mtime(path: Path) -> int | None:
+    try:
+        return int(path.stat().st_mtime)
+    except OSError:
+        return None
 
 
 def should_scan(s: Settings, state: State, low: bool) -> bool:

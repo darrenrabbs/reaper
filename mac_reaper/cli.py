@@ -12,7 +12,7 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from . import __version__, processes, simulator, space, watch
+from . import __version__, activity, dialogs, processes, simulator, space, watch
 from .fmt import human
 from .menu import Menu
 from .runner import Runner, ensure_path
@@ -29,6 +29,7 @@ USAGE = """mac-reaper %s (Python): disk and memory watchdog for macOS, with a Sw
   --watch           one run of the watcher: scan when due, ask when the disk is low or something grew
   --install-watch   run the watcher every WATCH_EVERY_MIN minutes (a launchd agent)
   --uninstall-watch stop running the watcher
+  --event <time>    show one Activity line in full (the time is in the menu)
   --shutdown-simulators   shut down the iOS simulators to free memory, after asking
   --stop-process <pid> <started>   stop a program left running from a terminal, after asking
   --version         print the version
@@ -152,6 +153,14 @@ def main(argv: list[str] | None = None, runner: Runner | None = None,
         return 0 if watch.install(settings, state, runner, python_for_actions(), entry_path()) else 1
     if command == "--uninstall-watch":
         watch.uninstall(state, runner)
+        return 0
+    if command == "--event":
+        message = activity.find(state, argv[1]) if len(argv) >= 2 else None
+        if message is None:
+            print("usage: --event <time>   (the times are in the menu's Activity)", file=sys.stderr)
+            return 2
+        if dialogs.info(runner, activity.details(message), "Open the full log"):
+            runner.run(["/usr/bin/open", "-t", str(state.log_file)], timeout=15)
         return 0
     if command == "--pick":
         state.log("menu action: --pick")

@@ -64,6 +64,19 @@ class CliTest(ReaperDirTest):
             main(["--status"], runner=fake_mac(), execv=lambda path, a: calls.append(a))
         self.assertEqual(calls, [])
 
+    def test_event_shows_a_line_in_full(self):
+        self.write("reaper.log", "2026-12-03 21:12:09 NOTIFY [Mac Reaper: memory is tight] Swap 9938 MB. Biggest: Visual Studio Code 9820 MB\n")
+        for answer, opens in (("OK", False), ("Open the full log", True)):
+            with self.subTest(answer=answer):
+                runner = fake_mac(osascript=Result(0, answer + "\n"), **{"/usr/bin/open": Result(0)})
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(main(["--event", "2026-12-03 21:12:09"], runner=runner), 0)
+                dialog = next(c for c in runner.calls if c[0] == "osascript")
+                self.assertIn("Warned: memory is tight\n\nSwap 9938 MB. Biggest: Visual Studio Code 9820 MB", dialog)
+                self.assertEqual(any(c[0] == "/usr/bin/open" for c in runner.calls), opens)
+        code, _, err = self.run_cli("--event", "2026-01-01 00:00:00")
+        self.assertEqual(code, 2)
+
     def test_unknown_flag_shows_usage(self):
         code, out, _ = self.run_cli("--bogus")
         self.assertEqual(code, 2)

@@ -295,6 +295,17 @@ class MenuTest(ReaperDirTest):
         self.assertEqual(t[i + 1:i + 6], ["--Watcher every 30 min · last look 5 min ago · scanned, nothing grew", "-----",
                                           "--15:31 · Freed 4.0 GB · colima virtual machine", "-----", "--Open the full log"])
 
+    def test_activity_lines_can_be_clicked(self):
+        self.write("reaper.log", "2026-12-02 11:00:00 NOTIFY [Mac Reaper: memory is tight] Swap 8625 MB. Biggest: Visual Studio Code 7396 MB\n"
+                                 "2026-12-02 15:30:00 NOTIFY [Mac Reaper: memory is tight] Swap 9938 MB. Biggest: Visual Studio Code 9820 MB\n")
+        self.write(".stamp-check", "%d\n" % (NOW - 240))
+        lines = self.lines()
+        check = next(l for l in lines if l.startswith("--Background check every"))
+        self.assertTrue(check.startswith("--Background check every 10 min · last ran 4 min ago | bash=/bin/launchctl param1=kickstart"))
+        warned = next(l for l in lines if "Warned" in l)
+        self.assertTrue(warned.startswith("--15:30 · Warned: memory is tight · Visual Studio Code 9.6 GB · 2× since 11:00 | "), warned)
+        self.assertIn('param2=--event param3="2026-12-02 15:30:00"', warned)
+
     def test_activity_offers_to_switch_the_watcher_on(self):
         t = text(self.lines())
         i = t.index("Activity · watcher off")

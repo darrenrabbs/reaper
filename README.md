@@ -1,8 +1,15 @@
 # mac-reaper
 
 A disk and memory watchdog for macOS, with a SwiftBar menu. Version 2 is one bash script.
-Version 3, now in preview, is a Python rewrite that also shows where your disk space goes
-and what inside each app is using memory. See [3.0 preview](#30-preview-python) below.
+Version 3, now in preview, is a Python rewrite that also shows where your disk space goes,
+what inside each app is using memory, and asks you about space you could free before you
+run out. See [3.0 preview](#30-preview-python) below, or install it with Homebrew:
+
+```
+brew install python
+brew install darrenrabbs/reaper/mac-reaper
+mac-reaper setup
+```
 
 It was written for an 8 GB Mac that kept filling its disk: memory ran out, macOS wrote
 many gigabytes of swap, the disk hit zero and the machine froze. The reaper clears
@@ -136,6 +143,9 @@ or red when either runs low. Each has a submenu.
 
 **Disk**
 
+- *Free up space…*: one list of everything that can go, biggest first, with the safe items
+  already ticked. Press Enter to delete the ticked ones. Anything that needs a reinstall or
+  loses data asks once more.
 - *Clear now*: the routine clean-up from version 2, split into "Needs your OK" and "Safe to clear".
 - *Find more space*: a scan for big things the routine clean-up leaves alone, in three groups:
   - **Safe to delete** (green): comes back by itself. Build output in your projects
@@ -172,6 +182,31 @@ or red when either runs low. Each has a submenu.
 - "Restart recommended" when swap has stayed high for hours on a Mac that hasn't
   restarted in a day.
 
+**The watcher**
+
+A second background job, every 30 minutes. It reads free space, which costs nothing, and
+scans for space you could free when the last scan is more than two hours old or the disk is
+low. When the disk is low, or something grew by 1 GB or more since the last scan, it shows
+what grew and offers *Review…*, which opens the Free up space list. It asks at most once an
+hour and stays quiet while warnings are snoozed.
+
+**Activity**
+
+What Mac Reaper did lately, in plain words: scans, deletions, warnings, questions and
+anything it left alone and why. Repeats fold into one line with a count, and memory
+warnings name the app using the most. Click a line to read it in full. The first two lines
+show when the background check and the watcher last ran; click either to run it now.
+
+While it deletes something or waits for an app to quit, the menu bar shows a bin and the top
+of the menu says what it's doing; while it scans, an hourglass.
+
+**Keeping the schedule**
+
+launchd's timers pause while the Mac sleeps, and on some Macs a job stops firing after its
+first run. The menu redraws every minute while the Mac is awake, so it starts the background
+check or the watcher when either is more than two intervals late, and schedules the
+background check again if macOS has dropped it. Activity says when it had to.
+
 ### How it finds things
 
 It asks macOS and the tools rather than walking the disk wherever it can: APFS for volume
@@ -180,19 +215,30 @@ for simulator runtimes, `ollama list` for models, the editors' own logs for whic
 extensions ran, `ps` and `top` for the process tree and memory footprint, and `lsof` for
 the folder a program was started in. One `du` pass per root covers the rest.
 
-### Try it
-
-With version 2 installed (see [Install](#install)):
+### Install
 
 ```
 brew install python
-curl -L -o ~/.mac-reaper/mac-reaper.pyz https://github.com/darrenrabbs/reaper/releases/download/v3.0.0b1/mac-reaper.pyz
+brew install --cask swiftbar
+open -a SwiftBar
+brew install darrenrabbs/reaper/mac-reaper
+mac-reaper setup
 ```
 
-Then copy `mac-reaper.1m.sh` from the same release into your SwiftBar plugin folder,
-replacing the one there. It draws the menu with the Python version when Homebrew's Python
-3.12+ and `~/.mac-reaper/mac-reaper.pyz` are present, and with version 2 otherwise, so
-removing the `.pyz` goes back.
+Choose a plugin folder when SwiftBar first opens. `mac-reaper setup` installs the
+background check and the watcher, builds `~/.mac-reaper/mac-reaper.pyz` and adds the menu to
+SwiftBar. It also installs Homebrew's Python if you don't have it. To update:
+
+```
+brew upgrade mac-reaper
+mac-reaper setup
+```
+
+`mac-reaper --uninstall` removes the background jobs and the menu and keeps your settings
+and history. Without Homebrew, download `mac-reaper.pyz` and `mac-reaper.1m.sh` from the
+[latest release](https://github.com/darrenrabbs/reaper/releases), put the `.pyz` in
+`~/.mac-reaper` and the `.sh` in your SwiftBar plugin folder. The menu uses version 2 when
+the `.pyz` or Python 3.12+ is missing, so removing the `.pyz` goes back.
 
 ### Commands
 
@@ -202,7 +248,11 @@ yet to `~/.mac-reaper/mac-reaper.sh`. New ones:
 | Command | What it does |
 |---|---|
 | `--find-space` | Scan for more space and map where it goes |
+| `--pick` | The Free up space list: tick, press Enter, deleted |
 | `--free <id>` | Act on one suggestion, after asking |
+| `--watch` | Run the watcher once now |
+| `--install-watch`, `--uninstall-watch` | Switch the watcher on or off |
+| `--event <time>` | Show one Activity line in full |
 | `--shutdown-simulators` | Shut down the iOS simulators, after asking |
 | `--stop-process <pid> <started>` | Stop a program left running from a terminal, after asking |
 
@@ -220,11 +270,15 @@ New settings in `~/.mac-reaper/config`:
 | `RUNTIME_IDLE_DAYS` | 30 | Suggest simulator runtimes not used for this long |
 | `DEV_PROCESS_HOURS` | 2 | Offer to stop terminal programs running longer than this |
 | `SUGGEST_MIN_MB` | 100 | Leave out suggestions smaller than this |
+| `WATCH_EVERY_MIN` | 30 | How often the watcher runs (applied by `--install-watch`) |
+| `WATCH_SCAN_HOURS` | 2 | The watcher scans when the last scan is older than this |
+| `WATCH_GROWTH_GB` | 1 | The watcher asks when something grew this much |
 
 New files in `~/.mac-reaper`: `suggestions.json` (the last scan), `diskmap.json` (where
 the space goes, and a baseline about a week old), `apps.json` (memory by app, refreshed
 at most every five minutes) and `disk.tsv` (free space and swap every ten
-minutes, kept for a week).
+minutes, kept for a week). The watcher's schedule is `local.mac-reaper.watch` in
+`~/Library/LaunchAgents/`.
 
 ### Develop
 
