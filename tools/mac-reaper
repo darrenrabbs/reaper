@@ -1,0 +1,58 @@
+#!/bin/bash
+# Mac Reaper, as installed by Homebrew.
+#   mac-reaper setup     install it for this user: background check, Python build, SwiftBar menu
+#   mac-reaper <flags>   run it, for example: mac-reaper --status
+# The Homebrew formula replaces @LIBEXEC@ with the folder holding the rest of Mac Reaper.
+
+LIBEXEC="@LIBEXEC@"
+PY=/opt/homebrew/bin/python3
+REAPER_DIR="${REAPER_DIR:-$HOME/.mac-reaper}"
+PYZ="$REAPER_DIR/mac-reaper.pyz"
+
+python_ok() {
+  [ -x "$PY" ] && "$PY" -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null
+}
+
+need_python() {
+  echo "Mac Reaper 3 needs Python 3.12 or later from Homebrew. Install it with: brew install python" >&2
+  exit 1
+}
+
+plugin_dir() {
+  local d
+  d=$(defaults read com.ameba.SwiftBar PluginDirectory 2>/dev/null)
+  printf '%s' "${d/#\~/$HOME}"
+}
+
+setup() {
+  python_ok || need_python
+  /bin/bash "$LIBEXEC/mac-reaper.sh" --install || exit 1
+  "$PY" "$LIBEXEC/tools/build_pyz.py" "$PYZ" >/dev/null || exit 1
+  chmod 755 "$PYZ"
+  local dir
+  dir=$(plugin_dir)
+  if [ -n "$dir" ] && [ -d "$dir" ]; then
+    cp "$LIBEXEC/tools/mac-reaper.1m.sh" "$dir/mac-reaper.1m.sh" || exit 1
+    chmod 755 "$dir/mac-reaper.1m.sh"
+    xattr -d com.apple.quarantine "$dir/mac-reaper.1m.sh" 2>/dev/null
+    open -g "swiftbar://refreshallplugins" >/dev/null 2>&1
+    echo "SwiftBar menu updated: $dir/mac-reaper.1m.sh"
+  else
+    echo "No SwiftBar plugin folder yet. Install SwiftBar (brew install --cask swiftbar), open it once,"
+    echo "choose a plugin folder, then run: mac-reaper setup"
+  fi
+  echo "Mac Reaper $("$PY" "$PYZ" --version) is set up in $REAPER_DIR."
+}
+
+case "${1:-}" in
+  setup)
+    setup
+    ;;
+  *)
+    python_ok || need_python
+    if [ -f "$PYZ" ]; then
+      exec "$PY" "$PYZ" "$@"
+    fi
+    exec "$PY" "$LIBEXEC/reaper.py" "$@"
+    ;;
+esac
