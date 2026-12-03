@@ -61,6 +61,14 @@ class ReaperDirTest(unittest.TestCase):
         self._saved = {k: os.environ.get(k) for k in ("REAPER_DIR", "MAC_REAPER_STRICT")}
         os.environ["REAPER_DIR"] = str(self.dir)
         os.environ["MAC_REAPER_STRICT"] = "1"    # a menu part that fails is a test failure
+        # Never read or write the real ~/Library/LaunchAgents: on the owner's Mac the agents are installed.
+        from unittest import mock
+        from mac_reaper import watch
+        agents = self.dir / "LaunchAgents"
+        for name, file in (("plist_path", watch.LABEL), ("check_plist_path", watch.CHECK_LABEL)):
+            patcher = mock.patch.object(watch, name, return_value=agents / (file + ".plist"))
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def tearDown(self):
         shutil.rmtree(self.dir, ignore_errors=True)
