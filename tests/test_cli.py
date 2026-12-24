@@ -77,6 +77,15 @@ class CliTest(ReaperDirTest):
         code, _, err = self.run_cli("--event", "2026-01-01 00:00:00")
         self.assertEqual(code, 2)
 
+    def test_own_size_prints_both_sizes(self):
+        path = self.write("thing", "x")
+        runner = fake_mac(du=Result(0, "2048\t%s\n" % path))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(main(["--own-size", str(path)], runner=runner), 0)
+        self.assertIn("2 MB       counted by du", out.getvalue())
+        self.assertIn(str(path), out.getvalue())
+
     def test_unknown_flag_shows_usage(self):
         code, out, _ = self.run_cli("--bogus")
         self.assertEqual(code, 2)

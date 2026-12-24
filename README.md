@@ -151,12 +151,14 @@ or red when either runs low. Each has a submenu.
   - **Safe to delete** (green): comes back by itself. Build output in your projects
     (`.build`, `DerivedData`, `cdk.out`, `.next`, `build-*` and more, skipping anything git
     tracks and any release archive), tool caches (uv, Gradle, Maven, Cargo, Go, pnpm, Bun,
-    pre-commit, DerivedData, preview simulators), old versions of editor extensions and
-    JetBrains or Android Studio settings, old iOS device support files.
+    pre-commit, DerivedData, preview simulators), VS Code's and Cursor's own caches while
+    they're closed, old versions of editor extensions, Claude Code and JetBrains or Android
+    Studio settings, old iOS device support files.
   - **Check first** (orange): needs a reinstall or a download, or loses data.
     `node_modules` and `.venv` in projects idle for two weeks, `_to_delete` folders,
-    iOS simulators, unused simulator runtimes, colima, Ollama models, and editor
-    extensions that haven't run since the oldest log the editor keeps.
+    iOS simulators, unused simulator runtimes, colima, Ollama models, editor extensions
+    that haven't run since the oldest log the editor keeps, and the editor's saved state for
+    project folders that no longer exist.
   - **Your call**: shown in Finder with advice. Large old files (found with Spotlight),
     apps not opened for 90 days, all editor extensions, Hugging Face and LM Studio models,
     pyenv and nvm versions, Android SDKs, Docker Desktop data, iPhone backups and Claude's
@@ -207,6 +209,13 @@ first run. The menu redraws every minute while the Mac is awake, so it starts th
 check or the watcher when either is more than two intervals late, and schedules the
 background check again if macOS has dropped it. Activity says when it had to.
 
+**Copies that share data**
+
+On APFS a copy can be a clone that shares its data with the original, so `du` counts it in
+full but deleting it frees almost nothing. Mac Reaper asks macOS how much of each folder is
+its own, sizes suggestions by that, and marks folders in Where the space goes that are mostly
+shared. After a delete it reports what the disk actually gained, not what was counted.
+
 ### How it finds things
 
 It asks macOS and the tools rather than walking the disk wherever it can: APFS for volume
@@ -253,6 +262,8 @@ yet to `~/.mac-reaper/mac-reaper.sh`. New ones:
 | `--watch` | Run the watcher once now |
 | `--install-watch`, `--uninstall-watch` | Switch the watcher on or off |
 | `--event <time>` | Show one Activity line in full |
+| `--own-size <path>...` | How much deleting each path would really free, next to what `du` counts |
+| `--restart` | Show macOS's Restart dialog, to get back the disk space swap uses |
 | `--shutdown-simulators` | Shut down the iOS simulators, after asking |
 | `--stop-process <pid> <started>` | Stop a program left running from a terminal, after asking |
 

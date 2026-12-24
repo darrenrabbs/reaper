@@ -145,8 +145,11 @@ def grown(items: list[space.Suggestion], min_kb: int) -> list[space.Suggestion]:
     return sorted((x for x in items if x.grown_kb >= min_kb), key=lambda x: -x.grown_kb)
 
 
-def prompt_text(disk: system.Disk, low: bool, items: list[space.Suggestion], growth: list[space.Suggestion]) -> str:
+def prompt_text(disk: system.Disk, low: bool, items: list[space.Suggestion], growth: list[space.Suggestion],
+                swap_mb: int = 0, swap_warn_mb: int = 4096) -> str:
     lines = ["Disk %d%% full · %s free." % (disk.pct, human(disk.free_kb))]
+    if low and swap_mb >= swap_warn_mb:
+        lines.append("Swap is using %s of it: restarting the Mac gives that back." % human(swap_mb * 1024))
     if growth:
         lines.append("")
         lines.append("Grew since the last check:")
@@ -162,6 +165,8 @@ def prompt_text(disk: system.Disk, low: bool, items: list[space.Suggestion], gro
     else:
         lines.append("You could free %s here, but each item needs a reinstall or loses data. Review the list?"
                      % human(total_kb))
+    if low:
+        lines.append("The top of the Disk menu has a step-by-step plan to get more back.")
     return "\n".join(lines)
 
 
@@ -192,7 +197,7 @@ def run(s: Settings, state: State, runner: Runner, home: Path | None = None) -> 
         if last is not None and state.clock() - last < s.NOTIFY_EVERY_MIN * 60:
             return "scanned, asked recently"
     state.set_stamp("watch")
-    message = prompt_text(disk, low, items, growth)
+    message = prompt_text(disk, low, items, growth, system.swap_used_mb(runner) or 0, s.SWAP_WARN_MB)
     state.log("watch: asking: %s" % message.replace("\n", " "))
     if not dialogs.confirm(runner, message, "Review…", s.DIALOG_TIMEOUT_SEC):
         return "asked, not now"

@@ -40,6 +40,7 @@ DEFAULTS: dict[str, Value] = {
     "WATCH_EVERY_MIN": 30,      # how often the watcher looks at free space
     "WATCH_SCAN_HOURS": 2,      # it scans for candidates when the last scan is older than this
     "WATCH_GROWTH_GB": 1,       # it asks when something grew this much since the previous scan
+    "TARGET_USED_PCT": 88,      # the Disk menu plans how to get the disk down to this % full; 0 = off
 }
 
 _LINE = re.compile(r"^\s*(?:export\s+)?([A-Z_][A-Z0-9_]*)=(.*)$")

@@ -13,7 +13,7 @@ ENTRY = "/Users/x/.mac-reaper/reaper.py"
 
 def CALM_SWAP():
     """A Mac with little in swap, so the disk menu has no swap note at the top."""
-    return fake_mac(swap="500.00M")
+    return fake_mac(swap="500.00M", total="512.00M")
 
 
 def text(lines):
@@ -72,12 +72,12 @@ class MenuTest(ReaperDirTest):
         self.assertTrue(lines[2].startswith(":internaldrive: Disk 94% full · 12.4 GB free · down 2.4 GB | "))
         self.assertEqual(text(lines[3:7]), ["--Free space down 2.4 GB in the last hour",
                                             "--2.4 GB of that is swap: memory written to disk. Quitting an app gives it back.",
-                                            "--Swap is using 5.4 GB of this disk; it shrinks as memory frees up",
+                                            "--Swap files take 7.0 GB of this disk; a restart gives it back",
                                             "-----"])
 
     def test_swap_on_disk_only_when_it_is_over_a_gigabyte(self):
-        self.assertIn("--Swap is using 5.4 GB of this disk; it shrinks as memory frees up", text(self.lines()))
-        self.assertFalse(any("Swap is using" in l for l in self.lines(fake_mac(swap="500.00M"))))
+        self.assertIn("--Swap files take 7.0 GB of this disk; a restart gives it back", text(self.lines()))
+        self.assertFalse(any("Swap files take" in l for l in self.lines(fake_mac(swap="500.00M", total="512.00M"))))
 
     def test_a_drop_that_is_not_swap(self):
         self.write("disk.tsv", "%d\t%d\t5530\n" % (NOW - 1800, 12976440 + 1572864))
@@ -252,6 +252,26 @@ class MenuTest(ReaperDirTest):
                                                     "----Java (extension) · 1.9 GB", "----extensions · 1.2 GB"])
         self.assertIn('param2=--app param3="/Applications/Visual Studio Code.app"', lines[i + 1])
 
+    def test_swap_on_a_low_disk_offers_restart_or_quitting_the_biggest_app(self):
+        low = Result(0, "Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+                        "/dev/disk3s5 239362496 233000000 6000000 98% /System/Volumes/Data\n")
+        lines = self.live_menu(runner=fake_mac(swap="3686.00M", total="3686.00M", df=low),
+                               apps=[{"name": "Visual Studio Code", "mb": 6553, "path": "/Applications/Visual Studio Code.app", "parts": []}])
+        t = text(lines)
+        i = t.index("--Swap files take 3.6 GB of this disk")
+        self.assertEqual(t[i + 1:i + 3], ["--Restart to get back about 3.6 GB · swap files are deleted when the Mac restarts",
+                                          "--Or quit Visual Studio Code (6.4 GB) so swap can shrink · quit…"])
+        self.assertIn('param2=--app param3="/Applications/Visual Studio Code.app"', lines[i + 2])
+
+    def test_nothing_measured_to_clear_offers_only_the_commands(self):
+        self.write("candidates.tsv", "caches-idle\tauto\t0\tApp caches (apps not open)\t-\n"
+                                     "brew\tauto\t-1\tOld Homebrew downloads and versions\t-\n"
+                                     "simulators\tauto\t-1\tUnavailable iOS simulators\t-\n")
+        t = text(self.lines())
+        i = t.index("--Safe to clear · nothing measured")
+        self.assertEqual(t[i + 1], "--Run the routine clean-up: Old Homebrew downloads and versions, Unavailable iOS simulators")
+        self.assertFalse(any("App caches (apps not open) · 0 MB" in l for l in t))
+
     def test_the_colima_vm_can_be_stopped_from_its_line(self):
         runner = fake_mac(**{"pgrep -f limactl": Result(0)})
         runner.programs.add("colima")
@@ -316,9 +336,9 @@ class MenuTest(ReaperDirTest):
         rows = "".join("%d\t9000000\t6000\n" % (NOW - m * 60) for m in (170, 120, 60, 10))
         self.write("disk.tsv", rows)
         lines = self.live_menu(booted=int(NOW) - 6 * 86400)
-        self.assertIn("--Restart recommended · swap has stayed above 4.0 GB for 3 hours, up 6 days", text(lines))
+        self.assertIn("--Restart recommended · swap has stayed above 4.0 GB for 3 hours, up 6 days · gives back 5.4 GB of disk", text(lines))
         self.write("disk.tsv", rows.replace("\t6000\n", "\t100\n", 1))
-        self.assertNotIn("--Restart recommended · swap has stayed above 4.0 GB for 3 hours, up 6 days",
+        self.assertNotIn("--Restart recommended · swap has stayed above 4.0 GB for 3 hours, up 6 days · gives back 5.4 GB of disk",
                          text(self.live_menu(booted=int(NOW) - 6 * 86400)))
 
     def test_where_the_space_goes(self):

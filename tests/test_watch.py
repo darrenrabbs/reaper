@@ -67,7 +67,7 @@ class WatchTest(ReaperDirTest):
         self.assertEqual(result, "asked, not now")
         find.assert_called_once()
         self.assertEqual(self.dialog(runner)[-3], "Disk 97% full · 6.2 GB free.\n\nYou could free 4.0 GB here, but each item "
-                                                  "needs a reinstall or loses data. Review the list?")
+                                                  "needs a reinstall or loses data. Review the list?\nThe top of the Disk menu has a step-by-step plan to get more back.")
 
     def test_it_waits_between_questions_and_respects_snooze(self):
         found = [item("x", "delete", 2, "x", grown_gb=2)]

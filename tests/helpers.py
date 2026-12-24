@@ -35,10 +35,10 @@ TOP = ("Processes: 7 total\nPhysMem: 7513M used\n\nPID    MEM\n"
        "836    198M\n937    1200M+\n840    1022M-\n578    430M\n901    41M\n950    38M\n970    500K\n")
 
 
-def fake_mac(swap="5530.25M", pressure="2", mem_free="23", **extra):
+def fake_mac(swap="5530.25M", pressure="2", mem_free="23", total="7168.00M", **extra):
     table = {
         "df": Result(0, DF),
-        "sysctl -n vm.swapusage": Result(0, "total = 7168.00M  used = %s  free = 834.75M  (encrypted)\n" % swap),
+        "sysctl -n vm.swapusage": Result(0, "total = %s  used = %s  free = 834.75M  (encrypted)\n" % (total, swap)),
         "sysctl -n kern.memorystatus_vm_pressure_level": Result(0, pressure + "\n"),
         "ps -axo pid=,comm=": Result(0, RUNNING),
         "ps": Result(0, PS),
@@ -64,6 +64,12 @@ class ReaperDirTest(unittest.TestCase):
         # Never read or write the real ~/Library/LaunchAgents: on the owner's Mac the agents are installed.
         from unittest import mock
         from mac_reaper import watch
+        # On a Mac, macOS would measure the test files' real (tiny) size and overrule the
+        # sizes the fake du reports: tests act as if macOS can't say, unless they pass their own.
+        from mac_reaper import clones
+        patcher = mock.patch.object(clones, "file_private_bytes", return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         agents = self.dir / "LaunchAgents"
         for name, file in (("plist_path", watch.LABEL), ("check_plist_path", watch.CHECK_LABEL)):
             patcher = mock.patch.object(watch, name, return_value=agents / (file + ".plist"))
@@ -86,7 +92,7 @@ class ReaperDirTest(unittest.TestCase):
 
     def settings(self, **values):
         s = Settings.load(self.dir, environ={})
-        s._values.update(values)
+        s._values.update({"TARGET_USED_PCT": 0, **values})    # the plan has its own tests
         return s
 
     def state(self, now=NOW):

@@ -11,6 +11,7 @@ import plistlib
 import re
 from pathlib import Path
 
+from . import clones
 from .fmt import clean, human
 from .runner import Runner
 from .state import State
@@ -115,7 +116,30 @@ def scan(runner: Runner, home: Path, now: float) -> dict:
         "roots": roots,
         "sizes": sizes,
         "unreadable": unreadable,
+        "own": shared_folders(sizes, home),
     }
+
+
+def shared_folders(sizes: dict[str, int], home: Path, min_kb: int = 1048576, limit: int = 15,
+                   budget_sec: float = 30.0, private=None) -> dict[str, int]:
+    """For the biggest folders in your home folder (outside Library), the KB that is their
+    own, where most of what du counts is shared with clones elsewhere. Folders that share
+    little are left out. Deleting such a folder frees only its own part."""
+    import time
+    prefix = str(home) + "/"
+    picked = [p for p, kb in sorted(sizes.items(), key=lambda pk: -pk[1])
+              if kb >= min_kb and p.startswith(prefix) and not p.startswith(prefix + "Library")
+              and p[len(prefix):].count("/") <= 1][:limit]
+    deadline = time.monotonic() + budget_sec
+    own: dict[str, int] = {}
+    for path in picked:
+        left = deadline - time.monotonic()
+        if left <= 1:
+            break
+        kb = clones.private_kb(path, budget_sec=min(20.0, left), private=private)
+        if kb is not None and kb < sizes[path] * 0.8 and sizes[path] - kb >= 512 * 1024:
+            own[path] = kb
+    return own
 
 
 # ---------------------------------------------------------------------- saving and growth
@@ -155,7 +179,15 @@ def growth(current: dict, min_kb: int = 512 * 1024, limit: int = 5) -> list[tupl
     if not base:
         return []
     sizes = current.get("sizes", {})
-    grew = {p: kb - base[p] for p, kb in sizes.items() if p in base}
+    own = current.get("own") or {}
+    shared = {q: sizes[q] - kb for q, kb in own.items() if q in sizes}
+
+    def real(path: str, delta: int) -> int:
+        """Growth less what new clones add on paper: copies that share data cost nothing."""
+        return delta - sum(extra for q, extra in shared.items()
+                           if (q == path or q.startswith(path + "/")) and q not in base)
+
+    grew = {p: real(p, kb - base[p]) for p, kb in sizes.items() if p in base}
     picked = []
     for path, delta in sorted(grew.items(), key=lambda pd: -pd[1]):
         if delta < min_kb:
@@ -193,11 +225,14 @@ def menu_lines(current: dict, home: Path, now: float, reveal, min_kb: int = 1048
     if out:
         out.append("---")
     sizes = current.get("sizes", {})
+    own = current.get("own") or {}
 
     def tree(path: str, level: int) -> list[str]:
         kids = [(p, kb) for p, kb in children(sizes, path) if kb >= min_kb][:12]
         name = os.path.basename(path) if level else label_of(path, home)
         text = "%s · %s" % (clean(name), human(sizes[path]))
+        if path in own:
+            text += " · only %s its own, the rest is shared with copies" % human(own[path])
         prefix = "--" * level
         if not kids or '"' in path or "|" in path:
             return ["%s%s | %s" % (prefix, text, reveal(path))]
@@ -215,7 +250,8 @@ def menu_lines(current: dict, home: Path, now: float, reveal, min_kb: int = 1048
         out.append("---")
         out.append("Grew since the scan %s | size=12" % _days(now - base_at))
         for path, delta in grew:
-            out.append("%s · up %s | %s" % (clean(label_of(path, home)), human(delta), reveal(path)))
+            note = " · mostly copies that share data" if path in own else ""
+            out.append("%s · up %s%s | %s" % (clean(label_of(path, home)), human(delta), note, reveal(path)))
     note = "Measured %s" % _days(now - current.get("scanned_at", now))
     if current.get("unreadable"):
         note += " · %d folders macOS keeps private weren't counted" % current["unreadable"]

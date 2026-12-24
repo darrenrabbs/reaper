@@ -7,13 +7,17 @@ Three kinds of place:
 - versions: a folder of versioned copies where only the newest is in use, such as old VS
   Code extension versions or settings of old JetBrains IDEs. The older copies are deleted.
 - advice: big folders that may well be in use. Shown in Finder with a line of advice.
+- editor data: the caches inside VS Code's and Cursor's own folders, deleted only while the
+  editor is closed, and the saved state of folders that no longer exist.
 
 Everything under ~/Library/Caches is left to the routine clean-up, so it isn't listed here.
 """
 
+import json
 import os
 import re
 from dataclasses import dataclass
+from urllib.parse import unquote, urlparse
 from pathlib import Path
 
 from .fmt import clean, human
@@ -30,6 +34,7 @@ class Cache:
     detail: str
     command: tuple[str, ...] = ()   # the tool's own clean-up command, if it has one
     must_use_command: bool = False  # True when the files can't simply be deleted (Go marks them read-only)
+    app: str = ""                   # only deleted while this app is closed: a fragment of its path
 
 
 @dataclass(frozen=True)
@@ -39,6 +44,8 @@ class Versions:
     root: str                       # relative to home
     pattern: str                    # regex with groups "key" and "ver"
     detail: str
+    files: bool = False             # the versions are files rather than folders
+    keep_link: str = ""             # never the version this link points at (relative to home)
 
 
 @dataclass(frozen=True)
@@ -74,6 +81,19 @@ CACHES = (
           "The simulators rebuild these caches when they next start."),
 )
 
+# Caches inside an Electron editor's own folder. They are rebuilt when the editor starts,
+# which is a little slower the first time, and are only deleted while the editor is closed.
+_EDITOR_CACHES = ("Cache", "CachedData", "Code Cache", "GPUCache", "CachedExtensionVSIXs",
+                  "CachedProfilesData", "DawnGraphiteCache", "DawnWebGPUCache", "Service Worker/CacheStorage")
+EDITORS = (("vscode", "VS Code", "Library/Application Support/Code", "/Visual Studio Code.app/"),
+           ("cursor", "Cursor", "Library/Application Support/Cursor", "/Cursor.app/"))
+CACHES += tuple(
+    Cache("%s-caches" % key, "%s caches" % name, tuple("%s/%s" % (root, c) for c in _EDITOR_CACHES),
+          "%s rebuilds these caches, compiled code from older versions included, when it next starts, "
+          "which takes a little longer the first time. Only deleted while %s is closed." % (name, name),
+          app=app)
+    for key, name, root, app in EDITORS)
+
 _EXTENSION = r"^(?P<key>.+?)-(?P<ver>\d+(?:\.\d+)*)(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?$"
 _IDE = r"^(?P<key>[A-Za-z]+)(?P<ver>\d{4}\.\d+)$"
 _DEVICE = r"^(?:(?P<key>\S+,\S+) )?(?P<ver>\d+(?:\.\d+)*) \("
@@ -96,6 +116,10 @@ VERSIONS = (
     Versions("watchos-device-support", "Xcode · old watchOS device support",
              "Library/Developer/Xcode/watchOS DeviceSupport", _DEVICE,
              "Debug symbols for watchOS versions your watch no longer runs."),
+    Versions("claude-code-old", "Claude Code · old versions", ".local/share/claude/versions",
+             r"^(?P<key>)(?P<ver>\d+\.\d+\.\d+)$",
+             "Copies of Claude Code kept after it updated itself. It runs the newest one.",
+             files=True, keep_link=".local/bin/claude"),
 )
 
 ADVICE = (
@@ -146,8 +170,9 @@ def _version(text: str) -> tuple[int, ...]:
     return tuple(int(part) for part in text.split("."))
 
 
-def old_versions(root: Path, pattern: str) -> list[Path]:
-    """Folders in root that have a newer folder of the same key beside them."""
+def old_versions(root: Path, pattern: str, files: bool = False, keep: str | None = None) -> list[Path]:
+    """Folders (or files) in root that have a newer one of the same key beside them, leaving
+    out `keep`, the one a link points at."""
     regex = re.compile(pattern)
     groups: dict[str, list[tuple[tuple[int, ...], Path]]] = {}
     try:
@@ -155,7 +180,9 @@ def old_versions(root: Path, pattern: str) -> list[Path]:
     except OSError:
         return []
     for entry in entries:
-        if not entry.is_dir(follow_symlinks=False):
+        if not (entry.is_file(follow_symlinks=False) if files else entry.is_dir(follow_symlinks=False)):
+            continue
+        if keep and os.path.realpath(entry.path) == keep:
             continue
         match = regex.match(entry.name)
         if match:
@@ -165,6 +192,45 @@ def old_versions(root: Path, pattern: str) -> list[Path]:
         newest = max(ver for ver, _ in items)
         old.extend(path for ver, path in items if ver < newest)
     return sorted(old)
+
+
+def _old(v: Versions, home: Path) -> list[Path]:
+    keep = os.path.realpath(home / v.keep_link) if v.keep_link and os.path.lexists(home / v.keep_link) else None
+    return old_versions(home / v.root, v.pattern, v.files, keep)
+
+
+def app_running(runner: Runner, app: str) -> bool:
+    return bool(app) and runner.run(["pgrep", "-f", app], timeout=10).ok
+
+
+def gone_workspaces(root: Path) -> list[Path]:
+    """Folders in an editor's workspaceStorage whose project folder no longer exists."""
+    found = []
+    try:
+        entries = list(os.scandir(root))
+    except OSError:
+        return []
+    for entry in entries:
+        if not entry.is_dir(follow_symlinks=False):
+            continue
+        target = workspace_target(Path(entry.path))
+        if target is not None and not os.path.exists(target):
+            found.append(Path(entry.path))
+    return sorted(found)
+
+
+def workspace_target(folder: Path) -> str | None:
+    """The local folder or .code-workspace file a workspaceStorage entry belongs to, or None
+    for one that isn't local (a remote, a container) or can't be read."""
+    try:
+        data = json.loads((folder / "workspace.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    uri = data.get("folder") or data.get("workspace") if isinstance(data, dict) else None
+    if not isinstance(uri, str) or not uri.startswith("file://"):
+        return None
+    path = unquote(urlparse(uri).path)
+    return path if path.startswith("/") else None
 
 
 def _sizes(runner: Runner, paths: list[Path]) -> dict[str, int]:
@@ -180,12 +246,15 @@ def suggestions(runner: Runner, home: Path):
 
     caches = [(c, [home / p for p in c.paths if os.path.isdir(home / p)]) for c in CACHES]
     caches = [(c, paths) for c, paths in caches if paths]
-    versions = [(v, old_versions(home / v.root, v.pattern)) for v in VERSIONS]
+    versions = [(v, _old(v, home)) for v in VERSIONS]
     versions = [(v, paths) for v, paths in versions if paths]
     advice = [(a, [home / p for p in a.paths if os.path.isdir(home / p)]) for a in ADVICE]
     advice = [(a, paths) for a, paths in advice if paths]
 
-    every = [p for _, paths in caches + versions + advice for p in paths]
+    gone = [(key, name, gone_workspaces(home / root / "User/workspaceStorage")) for key, name, root, _ in EDITORS]
+    gone = [(key, name, paths) for key, name, paths in gone if paths]
+
+    every = [p for _, paths in caches + versions + advice for p in paths] + [p for _, _, paths in gone for p in paths]
     size = _sizes(runner, every)
 
     def total(paths):
@@ -202,14 +271,25 @@ def suggestions(runner: Runner, home: Path):
                                   label=c.label, paths=[str(paths[0])],
                                   detail=c.detail + " %s isn't installed, so it can't clear this itself." % c.command[0]))
         else:
+            label, detail = c.label, c.detail
+            if app_running(runner, c.app):
+                label += " · quit it first"
+                detail += " It's open now: quit it, then choose this again."
             out.append(Suggestion(id="place:" + c.id, kind="delete", kb=total(paths), category="tools",
-                                  label=c.label, detail=c.detail, paths=[str(p) for p in paths]))
+                                  label=label, detail=detail, paths=[str(p) for p in paths]))
     for v, paths in versions:
         names = ["%s · %s" % (clean(p.name), human(size.get(str(p), 0))) for p in paths]
         shown = names[:8] + (["and %d more" % (len(names) - 8)] if len(names) > 8 else [])
         out.append(Suggestion(id="place:" + v.id, kind="delete", kb=total(paths), category="tools",
                               label="%s · %d" % (v.label, len(paths)),
                               detail="%s\n%s" % (v.detail, "\n".join(shown)), paths=[str(p) for p in paths]))
+    for key, name, paths in gone:
+        out.append(Suggestion(id="workspaces:" + key, kind="delete", kb=total(paths), category="tools",
+                              label="%s · saved state of %d folders that no longer exist" % (name, len(paths)),
+                              detail="%s keeps editor state, local history and chat for each folder you open. "
+                                     "These folders have been deleted or moved, so their state is never used "
+                                     "again unless you put the folder back where it was." % name,
+                              paths=[str(p) for p in paths]))
     for a, paths in advice:
         label = a.label
         if a.id.endswith("-extensions"):
@@ -228,18 +308,29 @@ def _count_dirs(folder: Path) -> int:
 
 # ---------------------------------------------------------------------- checks before deleting
 
-def still_deletable(path: Path, home: Path) -> str | None:
+def still_deletable(path: Path, home: Path, runner: Runner | None = None) -> str | None:
     """Why a folder suggested from this list must not be deleted now, or None if it may be."""
-    if os.path.islink(path) or not os.path.isdir(path):
-        return "it is no longer a folder"
+    version_files = [v for v in VERSIONS if v.files and path.parent == home / v.root]
+    if os.path.islink(path) or not (os.path.isfile(path) if version_files else os.path.isdir(path)):
+        return "it is no longer a file" if version_files else "it is no longer a folder"
     if os.path.realpath(path) != str(path):
         return "its path goes through a link"
     for c in CACHES:
         if not c.must_use_command and any(path == home / p for p in c.paths):
+            if runner is not None and app_running(runner, c.app):
+                return "%s is open; quit it first" % c.label.rsplit(" caches", 1)[0]
             return None
     for v in VERSIONS:
         if path.parent == home / v.root:
-            if path in old_versions(path.parent, v.pattern):
+            if path in _old(v, home):
                 return None
-            return "it is now the newest version"
+            return "it is now the newest version, or the one in use"
+    for _, _, root, _ in EDITORS:
+        if path.parent == home / root / "User/workspaceStorage":
+            target = workspace_target(path)
+            if target is None:
+                return "it no longer says which folder it belongs to"
+            if os.path.exists(target):
+                return "its folder is back: %s" % target
+            return None
     return "it isn't one of the known places"

@@ -27,6 +27,7 @@ _RULES = [
     (r"^watch: asked, not now", "eye", "Watcher: you said not now"),
     (r"^watch: (.*)", "eye", "Watcher: {0}"),
     (r"^find space: \d+ suggestions, (.*?), took (\d+) s", "magnifyingglass", "Scanned: {0} you could free ({1} s)"),
+    (r"^find space: (.*?) counted (.*?) but the disk gained (.*?);", "info.circle", "{0}: the disk gained {2}, not the {1} counted"),
     (r"^find space: freed (.*?) from (.*)", "trash", "Freed {0} · {1}"),
     (r"^pick list: freed (.*?) from (\d+) items", "trash", "Freed {0} from {1} items"),
     (r"^pick list: nothing chosen", "list.bullet", "Free up space list: nothing chosen"),

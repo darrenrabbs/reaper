@@ -13,7 +13,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import dialogs, diskmap, editors, places, spotlight
+from . import clones, copies, dialogs, diskmap, editors, places, spotlight
 from .fmt import clean, human
 from .runner import Runner
 from .settings import Settings
@@ -55,6 +55,7 @@ class Suggestion:
     command: list[str] = field(default_factory=list)
     grown_kb: int = 0    # growth since the previous scan
     commands: list[list[str]] = field(default_factory=list)   # several commands to run in order
+    shared_kb: int = 0   # counted by du but shared with clones elsewhere, so deleting doesn't free it
 
 
 def safety(x: Suggestion) -> str:
@@ -325,8 +326,20 @@ def tool_suggestions(runner: Runner, home: Path) -> list[Suggestion]:
     if str(claude) in size:
         out.append(_reveal("claude", claude, size[str(claude)], "Claude desktop app data", "tools",
                            "Clear Claude's caches in the Claude app, Settings, Storage. "
-                           "Don't delete this folder by hand while the app is installed."))
+                           "Don't delete this folder by hand while the app is installed." + _biggest_inside(runner, claude)))
     return out + places.suggestions(runner, home) + editors.suggestions(runner, home)
+
+
+def _biggest_inside(runner: Runner, folder: Path, limit: int = 4) -> str:
+    """The biggest folders directly inside, as lines for a suggestion's detail."""
+    res = runner.run(["du", "-k", "-d", "1", str(folder)], timeout=120)
+    rows = []
+    for line in res.out.splitlines() if res.ok else []:
+        kb, _, path = line.partition("\t")
+        if kb.strip().isdigit() and path and path != str(folder):
+            rows.append((int(kb), os.path.basename(path)))
+    rows = sorted(rows, reverse=True)[:limit]
+    return ("\n\nWhat takes the space:\n" + "\n".join("%s · %s" % (clean(n), human(kb)) for kb, n in rows)) if rows else ""
 
 
 def ollama_models(runner: Runner) -> list[tuple[str, int]]:
@@ -397,14 +410,48 @@ def scan(s: Settings, runner: Runner, home: Path | None = None, now: float | Non
         return file_suggestions(s, home, now) if found is None else found
 
     for part in (lambda: project_suggestions(s, runner, roots, now), lambda: tool_suggestions(runner, home),
-                 files, lambda: spotlight.idle_apps(s, runner, now), lambda: spotlight.runtimes(s, runner, now)):
+                 files, lambda: spotlight.idle_apps(s, runner, now), lambda: spotlight.runtimes(s, runner, now),
+                 lambda: copies.suggestions(runner, home)):
         try:
             found += part()
         except OSError:
             pass    # a folder macOS won't let us read: the other parts still count
     found = [x for x in found if x.kb >= s.SUGGEST_MIN_MB * 1024]
+    count_clones(found, home)
+    found = [x for x in found if x.kb >= s.SUGGEST_MIN_MB * 1024]
     found.sort(key=lambda x: -x.kb)
     return found
+
+
+CLONE_BUDGET_SEC = 30
+
+
+def count_clones(items: list[Suggestion], home: Path, budget_sec: float = CLONE_BUDGET_SEC, private=None) -> None:
+    """Size each folder suggestion by what deleting it would really free. APFS clones share
+    their data with the original, so du counts them in full but deleting them frees little."""
+    import time as _time
+    deadline = _time.monotonic() + budget_sec
+    for x in sorted(items, key=lambda i: -i.kb):
+        if x.kind not in ("delete", "reveal") or not x.paths or x.category == "tools":
+            continue        # apps, caches and tool folders are rarely copies, and walking them is slow
+        if not all(p.startswith(str(home) + "/") and not p.startswith(str(home / "Library") + "/") for p in x.paths):
+            continue
+        left = deadline - _time.monotonic()
+        if left <= 1:
+            break
+        total = 0
+        for path in x.paths:
+            kb = clones.private_kb(path, budget_sec=min(20.0, left), private=private)
+            if kb is None:
+                total = None
+                break
+            total += kb
+        if total is None or total >= x.kb * 0.9 or x.kb - total < 100 * 1024:
+            continue
+        x.shared_kb = x.kb - total
+        x.kb = total
+        x.detail += ("\n\n%s of it is shared with copies elsewhere (APFS clones), so deleting it frees about %s."
+                     % (human(x.shared_kb), human(total)))
 
 
 # ---------------------------------------------------------------------- saved results
@@ -507,8 +554,10 @@ def _free(s: Settings, state: State, runner: Runner, item_id: str, home: Path | 
         roots = expand_dirs(s.PROJECT_DIRS, home)
         ok_paths, refused = [], []
         for path in item.paths:
-            if item.id.startswith("place:"):
-                why = places.still_deletable(Path(path), home)
+            if item.id.startswith(("place:", "workspaces:")):
+                why = places.still_deletable(Path(path), home, runner)
+            elif item.id.startswith("copies:"):
+                why = copies.still_deletable(Path(path), home, item.id)
             else:
                 why = still_deletable(runner, Path(path), home, roots)
             (refused if why else ok_paths).append((path, why))
@@ -526,18 +575,27 @@ def _free(s: Settings, state: State, runner: Runner, item_id: str, home: Path | 
         if ask and not dialogs.confirm(runner, message, "Delete", s.DIALOG_TIMEOUT_SEC):
             state.log("find space: not deleted (you said not now): %s" % item.label)
             return 0
+        from .system import read_disk
         state.set_busy("Deleting %s" % item.label)
         refresh_menu(runner)
         size = sizes_kb(runner, [Path(p) for p, _ in ok_paths])
-        freed = 0
+        before = read_disk(runner)
+        counted = 0
         for path, _ in ok_paths:
             try:
-                shutil.rmtree(path)
-                freed += size.get(path, 0)
+                if os.path.isdir(path) and not os.path.islink(path):
+                    shutil.rmtree(path)
+                else:
+                    os.unlink(path)
+                counted += size.get(path, 0)
             except OSError as exc:
                 state.log("find space: could not delete %s: %s" % (path, exc))
         for path, why in refused:
             state.log("find space: kept %s because %s" % (path, why))
+        freed = really_freed(runner, before, counted)
+        if freed < counted // 2 and counted - freed >= 100 * 1024:
+            state.log("find space: %s counted %s but the disk gained %s; the rest may be shared with "
+                      "copies (APFS clones), kept by a Time Machine snapshot, or used by something writing at the same time" % (item.label, human(counted), human(freed)))
     else:
         commands = item.commands or [item.command]
         runs = (" ".join(commands[0]) if len(commands) == 1
@@ -568,6 +626,10 @@ def _free(s: Settings, state: State, runner: Runner, item_id: str, home: Path | 
 
     state.add_history("approved", freed, "space:" + item.category, item.label)
     state.log("find space: freed %s from %s" % (human(freed), item.label))
+    if ask:     # one at a time from the menu: say where that leaves the disk (the pick list sums up itself)
+        from . import plan
+        from .system import read_disk as _read
+        dialogs.notify(runner, "Mac Reaper", "%s · the disk gained %s.%s" % (item.label, human(freed), plan.to_go_text(s, _read(runner))))
     _drop(state, item_id)
     return freed
 
@@ -656,10 +718,106 @@ def pick_and_free(s: Settings, state: State, runner: Runner, home: Path | None =
             state.clear_busy()
             state.log("pick list: %s %s" % (flag, "done" if res.ok else "failed: " + (res.err or res.out).strip()[:200]))
     state.log("pick list: freed %s from %d items" % (human(freed), len(picked)))
-    dialogs.notify(runner, "Mac Reaper", "Freed %s from %d items." % (human(freed), len(picked)) if freed
-                   else "Done. The routine clean-up's results are in the menu's Cleared today.")
+    from . import plan
+    from .system import read_disk as _read
+    togo = plan.to_go_text(s, _read(runner))
+    dialogs.notify(runner, "Mac Reaper", ("Freed %s from %d items." % (human(freed), len(picked)) if freed
+                   else "Done. The routine clean-up's results are in the menu's Cleared today.") + togo)
     refresh_menu(runner)
     return freed
+
+
+PRIVATE_TOP = ("Library", "Pictures", "Music", "Public", "Applications", "Movies", "Documents", "Desktop", "Downloads")
+
+
+def why_not_delete(path: Path, home: Path, state_dir: Path) -> str | None:
+    """Why one of your folders or files must not be deleted from the plan, or None if it may be
+    (after you confirm). Only things inside your home folder, never the folders macOS and
+    apps manage, never a link, never Mac Reaper's own folder."""
+    try:
+        rel = path.relative_to(home)
+    except ValueError:
+        return "it is outside your home folder"
+    if not rel.parts or rel.parts[0].startswith("."):
+        return "it is your home folder or a hidden folder"
+    if len(rel.parts) == 1 and rel.parts[0] in PRIVATE_TOP:
+        return "macOS manages that folder"
+    if rel.parts[0] in ("Library",) or rel.parts[0] in ("Pictures", "Music", "Applications") or path.suffix in (".photoslibrary", ".app"):
+        return "an app manages it"
+    if os.path.islink(path) or not os.path.lexists(path):
+        return "it is no longer there"
+    if os.path.realpath(path) != str(path):
+        return "its path goes through a link"
+    if str(state_dir) == str(path) or str(state_dir).startswith(str(path) + "/"):
+        return "it holds Mac Reaper's own files"
+    return None
+
+
+def delete_path(s: Settings, state: State, runner: Runner, path: str, home: Path | None = None) -> int:
+    """Delete one of your folders or files from the plan, after an "Are you sure?". Returns
+    the KB the disk gained."""
+    home = home or Path.home()
+    target = Path(path)
+    why = why_not_delete(target, home, state.dir)
+    if why:
+        state.log("find space: didn't delete %s: %s" % (path, why))
+        dialogs.notify(runner, "Mac Reaper", "Didn't delete %s: %s." % (target.name, why))
+        return 0
+    counted = sizes_kb(runner, [target]).get(str(target), 0)
+    own = clones.private_kb(target, budget_sec=30)
+    frees = own if own is not None else counted
+    where = "~/" + str(target.relative_to(home))
+    message = ("Are you sure?\n\nDelete %s for good? It frees about %s. It isn't moved to the Bin and "
+               "can't be undone." % (where, human(frees)))
+    if own is not None and counted - own >= 100 * 1024:
+        message += " (%s of what it holds is shared with copies elsewhere, so that part stays.)" % human(counted - own)
+    if target.is_dir() and (target / ".git").exists():
+        res = runner.run(["git", "-C", str(target), "status", "--porcelain"], timeout=30)
+        message += ("\n\nIt's a git repository with changes that aren't committed: they'll be lost."
+                    if res.ok and res.out.strip() else
+                    "\n\nIt's a git repository: anything not pushed is lost.")
+    if not dialogs.confirm(runner, message, "Delete", s.DIALOG_TIMEOUT_SEC):
+        state.log("find space: not deleted (you said not now): %s" % where)
+        return 0
+    state.set_busy("Deleting %s" % where)
+    refresh_menu(runner)
+    from .system import read_disk
+    before = read_disk(runner)
+    try:
+        if target.is_dir():
+            shutil.rmtree(target)
+        else:
+            target.unlink()
+    except OSError as exc:
+        state.log("find space: could not delete %s: %s" % (where, exc))
+    finally:
+        state.clear_busy()
+    freed = really_freed(runner, before, frees)
+    state.add_history("approved", freed, "space:yours", where)
+    state.log("find space: freed %s from %s" % (human(freed), where))
+    from . import plan
+    from .system import read_disk as _read
+    dialogs.notify(runner, "Mac Reaper", "Deleted %s · the disk gained %s.%s" % (where, human(freed), plan.to_go_text(s, _read(runner))))
+    _drop_paths(state, str(target))
+    refresh_menu(runner)
+    return freed
+
+
+def _drop_paths(state: State, path: str) -> None:
+    """Forget suggestions for a path that was just deleted."""
+    when, items = load(state)
+    if when is not None:
+        save(state, [x for x in items if not any(p == path or p.startswith(path + "/") for p in x.paths)], when)
+
+
+def really_freed(runner: Runner, before, counted_kb: int) -> int:
+    """KB the disk gained, from free space before and after, rather than what du counted.
+    Falls back to the count when free space can't be read."""
+    from .system import read_disk
+    after = read_disk(runner)
+    if not (before.ok and after.ok):
+        return counted_kb
+    return max(0, after.free_kb - before.free_kb)
 
 
 def _drop(state: State, item_id: str) -> None:

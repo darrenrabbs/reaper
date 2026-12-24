@@ -8,7 +8,7 @@ import datetime as dt
 import os
 from pathlib import Path
 
-from . import __version__, activity, diskmap, processes, space, system, watch
+from . import __version__, activity, diskmap, plan, processes, space, system, watch
 from .fmt import clean, gb, human
 from .icon import ICON
 from .runner import Runner
@@ -97,15 +97,20 @@ class Menu:
         if doing:
             out += doing + ["---"]
 
+        snap = {}
+        if self.live:
+            snap = self.safe(processes.refresh, state, self.runner, self.home, s.DEV_PROCESS_HOURS, default={})
+            snap = self.safe(processes.still_running, snap, self.runner, default={})
+
         # ------------------------------------------------------------ disk
         state.add_disk_sample(disk.free_kb, swap)
         trend = self.safe(self.trend_lines)
         drop = " · down %s" % trend[0][1] if trend else ""
         out.append(":internaldrive: Disk %d%% full · %s GB free%s | %s symbolize=true" % (disk.pct, gb(disk.free_kb), drop, PARENT))
         notes = [line for line, _ in trend]
-        if swap >= 1024:
-            notes.append("Swap is using %s of this disk; it shrinks as memory frees up | size=12 sfimage=memorychip"
-                         % human(swap * 1024))
+        on_disk = max(swap, system.swap_files_mb(self.runner) or 0)
+        planned = self.safe(self.plan_lines, disk, on_disk, snap)
+        notes += planned or self.safe(self.swap_lines, disk, on_disk, snap)
         pick = ["Free up space… · pick from a list, press Enter | %s sfimage=sparkles" % self.act("--pick"), "---"]
         out.extend(_nest(notes + (["---"] if notes else []) + pick + self.safe(self.clear_now_lines) + ["---"]
                          + self.safe(self.find_space_lines) + self.safe(self.where_lines, disk) + ["---"] + [
@@ -120,10 +125,6 @@ class Menu:
         else:
             line = "Memory %s%s · swap %s" % (pct, mem, human(swap * 1024))
         out.append(":memorychip: %s | %s symbolize=true" % (line, PARENT))
-        snap = {}
-        if self.live:
-            snap = self.safe(processes.refresh, state, self.runner, self.home, s.DEV_PROCESS_HOURS, default={})
-            snap = self.safe(processes.still_running, snap, self.runner, default={})
         colima = system.colima_running(self.runner)
         sub = self.safe(self.restart_lines, snap, swap)
         sub += (["---"] if sub else []) + self.safe(self.app_lines, mem in ("tight", "critical"), snap, colima)
@@ -281,20 +282,22 @@ class Menu:
                 if c.cls == "confirm":
                     out.append("%s · %s · %s | %s" % (c.label, human(c.kb), c.reason, self.act("--approve", c.id)))
             out.append("Clear all of these… | %s sfimage=trash" % self.act("--approve-all"))
-        if ask_n and safe_n:
+        if ask_n and safe_n and any(c.cls == "auto" and c.kb != 0 for c in cands):
             out.append("---")
-        if safe_n:
-            out.append("Safe to clear · %s | size=12" % human(safe_kb))
-            commands = 0
-            for c in cands:
-                if c.cls != "auto":
-                    continue
-                if c.kb < 0:
-                    commands += 1
-                    continue
+        sized = [c for c in cands if c.cls == "auto" and c.kb > 0]
+        commands = [c for c in cands if c.cls == "auto" and c.kb < 0]
+        if sized:
+            out.append("Safe to clear · %s | size=12" % human(sum(c.kb for c in sized)))
+            for c in sized:
                 out.append("%s · %s | %s" % (c.label, human(c.kb), self.act("--approve", c.id)))
-            extra = ", plus %d clean-up command%s" % (commands, "" if commands == 1 else "s") if commands else ""
+            extra = ", plus %d clean-up command%s" % (len(commands), "" if len(commands) == 1 else "s") if commands else ""
             out.append("Clear all safe items now%s | %s sfimage=trash" % (extra, self.act("--clean-safe")))
+        elif commands:
+            out.append("Safe to clear · nothing measured | size=12")
+            out.append("Run the routine clean-up: %s | %s sfimage=trash"
+                       % (", ".join(c.label for c in commands), self.act("--clean-safe")))
+        if not out:
+            out.append("Nothing to clear right now | size=12")
         return out
 
     def rows(self, snap: dict) -> list[processes.App]:
@@ -357,6 +360,63 @@ class Menu:
                           self.act("--stop-process", str(d["pid"]), str(d["started"]))))
         return out
 
+    def plan_lines(self, disk, swap: int, snap: dict) -> list[str]:
+        """How to get the disk down to TARGET_USED_PCT, step by step, at the top of Disk."""
+        need, steps, reached = plan.to_target(self.s, self.state, disk, swap, self.home)
+        if not need:
+            plan.note_start(self.state, disk, self.s.TARGET_USED_PCT)     # under the target: forget the push
+            return []
+        target = self.s.TARGET_USED_PCT
+        out = ["Get to %d%% · free %s | size=13 sfimage=target" % (target, human(need))]
+        done = plan.progress(self.state, disk, target)
+        if done and done[0] >= 100 * 1024:
+            out.append("%s freed %s of %s so far · keep going | size=12"
+                       % (plan.bar(done[0], done[1]), human(done[0]), human(done[1])))
+        freed = 0
+        for n, step in enumerate(steps, start=1):
+            freed += step.kb
+            mark = {"safe": "✅", "restart": "🔄", "check": "⚠️", "yours": "🗑️", "look": "📁"}[step.group]
+            verb = {"safe": "delete…", "restart": "restart…", "check": "delete…", "yours": "delete… (asks first)",
+                    "look": "show in Finder"}[step.group]
+            action = self.reveal(step.reveal) if step.reveal else self.act(*step.args)
+            out.append("%d. %s %s · %s → %d%% · %s | %s" % (n, mark, clean(step.label), human(step.kb),
+                                                         plan.pct_after(disk, freed), verb, action))
+            if step.group == "restart":
+                big = next((r for r in self.rows(snap) if r.path.startswith("/") and r.path.endswith(".app")
+                            and r.mb >= 1024), None)
+                if big:
+                    out.append("    or quit %s (%s) so swap can shrink · quit… | %s size=12"
+                               % (clean(big.name), human(big.mb * 1024), self.act("--app", big.path)))
+        if reached:
+            out.append("That gets you to %d%% | size=12" % plan.pct_after(disk, freed))
+        elif steps:
+            out.append("All of this gets you to %d%%. Scan again or see Where the space goes for more | size=12"
+                       % plan.pct_after(disk, freed))
+        else:
+            out.append("Nothing found yet: choose Find more space to scan | size=12")
+        for x in plan.not_counted(self.state):
+            out.append("Not counted: %s · %s · only its own app can clear it · details… | %s size=12"
+                       % (clean(x.label), human(x.kb), self.act("--free", x.id)))
+        return out
+
+    def swap_lines(self, disk, swap: int, snap: dict) -> list[str]:
+        """Swap in the Disk submenu: swap files live on the disk, so when it is low, say how
+        to get that space back: restart now, or quit the app holding the most memory."""
+        if swap < 1024:
+            return []
+        size = human(swap * 1024)
+        if not system.is_low(disk, self.s):
+            return ["Swap files take %s of this disk; a restart gives it back | size=12 sfimage=memorychip" % size]
+        out = ["Swap files take %s of this disk | size=12 sfimage=memorychip" % size,
+               "Restart to get back about %s · swap files are deleted when the Mac restarts | %s sfimage=arrow.clockwise"
+               % (size, self.act("--restart"))]
+        big = next((r for r in self.rows(snap) if r.path.startswith("/") and r.path.endswith(".app")
+                    and r.mb >= 1024), None)
+        if big:
+            out.append("Or quit %s (%s) so swap can shrink · quit… | %s sfimage=xmark.circle"
+                       % (clean(big.name), human(big.mb * 1024), self.act("--app", big.path)))
+        return out
+
     def restart_lines(self, snap: dict, swap: int) -> list[str]:
         """A restart hint when swap has stayed high for hours and the Mac hasn't restarted in a day."""
         booted = snap.get("booted")
@@ -366,8 +426,8 @@ class Menu:
         recent = [r for r in self.state.disk_samples() if r[0] >= now - 3 * 3600]
         if len(recent) < 3 or recent[0][0] > now - 2.5 * 3600 or min(r[2] for r in recent) < self.s.SWAP_WARN_MB:
             return []
-        return ["Restart recommended · swap has stayed above %s for 3 hours, up %s | size=12 sfimage=arrow.clockwise"
-                % (human(self.s.SWAP_WARN_MB * 1024), processes._long(now - booted))]
+        return ["Restart recommended · swap has stayed above %s for 3 hours, up %s · gives back %s of disk | %s sfimage=arrow.clockwise"
+                % (human(self.s.SWAP_WARN_MB * 1024), processes._long(now - booted), human(swap * 1024), self.act("--restart"))]
 
     def where_lines(self, disk) -> list[str]:
         """Where the space goes: the disk map from the last scan."""
@@ -404,6 +464,8 @@ class Menu:
             for x in members[:8]:
                 verb = {"delete": "delete…", "command": "remove…"}.get(x.kind, "show in Finder")
                 grew = (" · new" if x.grown_kb == x.kb else " · up %s" % human(x.grown_kb)) if x.grown_kb >= 100 * 1024 else ""
+                if x.shared_kb:
+                    grew += " · %s more shared with copies" % human(x.shared_kb)
                 text, look = _badged(symbol, color, "%s · %s%s · %s" % (clean(x.label), human(x.kb), grew, verb))
                 out.append("--%s | %s %s" % (text, self.act("--free", x.id), look))
             out.append("-----")

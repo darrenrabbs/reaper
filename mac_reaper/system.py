@@ -46,11 +46,12 @@ def is_crit(disk: Disk, s: Settings) -> bool:
     return disk.free_kb < s.CRIT_FREE_GB * 1048576
 
 
-def parse_swapusage(text: str) -> int | None:
-    """MB of swap in use from "total = 7168.00M  used = 6333.25M  free = ...". None if absent."""
+def parse_swapusage(text: str, field: str = "used") -> int | None:
+    """MB of swap in use from "total = 7168.00M  used = 6333.25M  free = ...". None if absent.
+    field="total" gives the size of the swap files on the disk instead."""
     words = text.split()
     for i, word in enumerate(words[:-2]):
-        if word == "used" and words[i + 1] == "=":
+        if word == field and words[i + 1] == "=":
             value = words[i + 2]
             unit, number = value[-1:], value[:-1]
             try:
@@ -68,6 +69,13 @@ def parse_swapusage(text: str) -> int | None:
 def swap_used_mb(runner: Runner) -> int | None:
     res = runner.run(["sysctl", "-n", "vm.swapusage"], timeout=10)
     return parse_swapusage(res.out) if res.ok else None
+
+
+def swap_files_mb(runner: Runner) -> int | None:
+    """MB the swap files take on the disk: what a restart gives back. It is often far more
+    than the swap in use, because macOS doesn't shrink the files as memory frees up."""
+    res = runner.run(["sysctl", "-n", "vm.swapusage"], timeout=10)
+    return parse_swapusage(res.out, "total") if res.ok else None
 
 
 def pressure_level(runner: Runner) -> int | None:
@@ -225,3 +233,9 @@ def plugin_dir(runner: Runner) -> str:
 
 def schedule_installed(runner: Runner, label: str) -> bool:
     return runner.run(["launchctl", "print", "gui/%d/%s" % (os.getuid(), label)], timeout=10).ok
+
+
+def ask_to_restart(runner: Runner) -> None:
+    """macOS's own "Are you sure you want to restart?" dialog. Nothing happens unless you
+    click Restart there, and apps still ask about unsaved work."""
+    runner.run(["osascript", "-e", 'tell application "loginwindow" to \u00abevent aevtrrst\u00bb'], timeout=30)

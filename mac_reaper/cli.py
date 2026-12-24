@@ -12,7 +12,7 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from . import __version__, activity, dialogs, processes, simulator, space, watch
+from . import __version__, activity, clones, dialogs, processes, simulator, space, system, watch
 from .fmt import human
 from .menu import Menu
 from .runner import Runner, ensure_path
@@ -30,6 +30,9 @@ USAGE = """mac-reaper %s (Python): disk and memory watchdog for macOS, with a Sw
   --install-watch   run the watcher every WATCH_EVERY_MIN minutes (a launchd agent)
   --uninstall-watch stop running the watcher
   --event <time>    show one Activity line in full (the time is in the menu)
+  --restart         show macOS's own Restart dialog, to get back the disk space swap uses
+  --own-size <path>...   how much deleting each path would really free, next to what du counts
+  --delete <path>   delete one of your folders or files for good, after an "Are you sure?"
   --shutdown-simulators   shut down the iOS simulators to free memory, after asking
   --stop-process <pid> <started>   stop a program left running from a terminal, after asking
   --version         print the version
@@ -161,6 +164,28 @@ def main(argv: list[str] | None = None, runner: Runner | None = None,
             return 2
         if dialogs.info(runner, activity.details(message), "Open the full log"):
             runner.run(["/usr/bin/open", "-t", str(state.log_file)], timeout=15)
+        return 0
+    if command == "--delete":
+        if len(argv) < 2:
+            print("usage: --delete <path>   (the plan in the Disk menu offers these)", file=sys.stderr)
+            return 2
+        state.log("menu action: --delete %s" % argv[1])
+        space.delete_path(settings, state, runner, argv[1])
+        return 0
+    if command == "--own-size":
+        if len(argv) < 2:
+            print("usage: --own-size <path>...", file=sys.stderr)
+            return 2
+        sizes = space.sizes_kb(runner, [Path(p) for p in argv[1:]])
+        for path in argv[1:]:
+            own = clones.private_kb(path, budget_sec=120)
+            counted = sizes.get(path)
+            print("%-10s counted by du, %-10s its own: %s" % (
+                human(counted) if counted is not None else "?", human(own) if own is not None else "unknown", path))
+        return 0
+    if command == "--restart":
+        state.log("menu action: --restart")
+        system.ask_to_restart(runner)
         return 0
     if command == "--pick":
         state.log("menu action: --pick")

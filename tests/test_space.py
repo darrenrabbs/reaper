@@ -341,7 +341,7 @@ class FreeTest(Home):
         self.assertIn("kept %s because git tracks files in it" % b, (self.dir / "reaper.log").read_text())
 
     def test_command_after_ok(self):
-        frees = iter([1000000, 7000000])
+        frees = iter([1000000, 7000000, 7000000])
         df = lambda args: Result(0, "Filesystem 1024-blocks Used Available Capacity Mounted on\n"
                                     "/dev/disk3s5 239362496 1 %d 95%% /\n" % next(frees))
         self.save(Suggestion("simulators", "command", 6081740, "iOS simulators", "Deletes every simulator.", "tools",

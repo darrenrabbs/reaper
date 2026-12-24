@@ -85,7 +85,7 @@ class PlacesTest(ReaperDirTest):
         self.mk(ext + "a.b-1.0.0", ext + "a.b-1.1.0", ".gradle/caches", "go/pkg/mod", "Documents/x")
         ok = places.still_deletable
         self.assertIsNone(ok(self.home / ext / "a.b-1.0.0", self.home))
-        self.assertEqual(ok(self.home / ext / "a.b-1.1.0", self.home), "it is now the newest version")
+        self.assertEqual(ok(self.home / ext / "a.b-1.1.0", self.home), "it is now the newest version, or the one in use")
         self.assertIsNone(ok(self.home / ".gradle/caches", self.home))
         self.assertEqual(ok(self.home / "go/pkg/mod", self.home), "it isn't one of the known places")
         self.assertEqual(ok(self.home / "Documents/x", self.home), "it isn't one of the known places")
@@ -103,6 +103,56 @@ class PlacesTest(ReaperDirTest):
         self.assertEqual(freed, 204800)
         self.assertFalse((self.home / ext / "a.b-1.0.0").exists())
         self.assertTrue((self.home / ext / "a.b-1.1.0").exists())
+
+
+    def test_editor_caches_only_while_the_editor_is_closed(self):
+        code = "Library/Application Support/Code/"
+        self.mk(code + "CachedData", code + "Cache", code + "User/History", code + "logs")
+        item = self.found()["place:vscode-caches"]
+        self.assertEqual(sorted(Path(p).name for p in item.paths), ["Cache", "CachedData"])    # not history or logs
+        self.assertEqual(item.label, "VS Code caches")
+        self.assertIsNone(places.still_deletable(self.home / code / "Cache", self.home, FakeRunner({"pgrep": Result(1)})))
+
+        running = FakeRunner({"du": du, "pgrep": Result(0, "836\n")})
+        item = {x.id: x for x in places.suggestions(running, self.home)}["place:vscode-caches"]
+        self.assertEqual(item.label, "VS Code caches · quit it first")
+        self.assertEqual(places.still_deletable(self.home / code / "Cache", self.home, running), "VS Code is open; quit it first")
+
+    def test_saved_state_of_folders_that_are_gone(self):
+        ws = self.home / "Library/Application Support/Code/User/workspaceStorage"
+        project = self.home / "git_repos/kept"
+        project.mkdir(parents=True)
+        for name, uri in (("gone1", "file://%s/git_repos/deleted%%20app" % self.home), ("kept", "file://%s" % project),
+                          ("remote", "vscode-remote://ssh-remote+box/home/x")):
+            (ws / name).mkdir(parents=True)
+            (ws / name / "workspace.json").write_text('{"folder": "%s"}' % uri)
+        (ws / "nojson").mkdir()
+        self.assertEqual([p.name for p in places.gone_workspaces(ws)], ["gone1"])
+        item = self.found()["workspaces:vscode"]
+        self.assertEqual((item.kind, item.label), ("delete", "VS Code · saved state of 1 folders that no longer exist"))
+        self.assertEqual(space.safety(item), "check")
+        self.assertIsNone(places.still_deletable(ws / "gone1", self.home))
+        (self.home / "git_repos/deleted app").mkdir()
+        self.assertEqual(places.still_deletable(ws / "gone1", self.home),
+                         "its folder is back: %s/git_repos/deleted app" % self.home)
+        self.assertEqual(places.still_deletable(ws / "kept", self.home), "its folder is back: %s" % project)
+
+    def test_old_claude_code_versions_keep_the_one_in_use(self):
+        versions = self.home / ".local/share/claude/versions"
+        versions.mkdir(parents=True)
+        for v in ("2.0.9", "2.0.10", "2.0.11", "2.1.0"):
+            (versions / v).write_text("binary")
+        (self.home / ".local/bin").mkdir(parents=True)
+        (self.home / ".local/bin/claude").symlink_to(versions / "2.0.11")
+        item = self.found()["place:claude-code-old"]
+        self.assertEqual(sorted(Path(p).name for p in item.paths), ["2.0.10", "2.0.9"])
+        self.assertIsNone(places.still_deletable(versions / "2.0.9", self.home))
+        self.assertEqual(places.still_deletable(versions / "2.0.11", self.home), "it is now the newest version, or the one in use")
+
+        space.save(self.state(), [item], NOW)
+        runner = FakeRunner({"du": du, "osascript": lambda args: Result(0, "Delete\n") if "display dialog" in " ".join(args) else Result(0)})
+        space.free(self.settings(), self.state(), runner, "place:claude-code-old", home=self.home)
+        self.assertEqual(sorted(p.name for p in versions.iterdir()), ["2.0.11", "2.1.0"])
 
 
 if __name__ == "__main__":
