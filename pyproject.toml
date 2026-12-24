@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mac-reaper"
+dynamic = ["version"]
+description = "A disk and memory watchdog for macOS, with a SwiftBar menu"
+readme = "README.md"
+requires-python = ">=3.12"
+authors = [{ name = "Darren Rabbitt" }]
+dependencies = []
+
+[project.scripts]
+mac-reaper = "mac_reaper.cli:main"
+
+[tool.setuptools]
+packages = ["mac_reaper"]
+
+[tool.setuptools.dynamic]
+version = { attr = "mac_reaper.__version__" }
